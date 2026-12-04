@@ -392,7 +392,7 @@
       document.body.append(link);
       link.click();
       link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
       done(event.currentTarget, "Скачано", "ok", "Файл " + section.dataset.file + " скачан");
     });
     if (resetButton) resetButton.addEventListener("click", () => {

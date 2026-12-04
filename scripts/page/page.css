@@ -223,7 +223,7 @@ html:not(.js) .params, html:not(.js) .theme { display: none; }
 .budget-fill { display: block; height: 100%; width: var(--fill, 0%); border-radius: 999px; background: var(--accent); transition: width var(--d2) var(--ease), background var(--d2) var(--ease); }
 .budget[data-state="over"] .budget-fill { background: var(--warn); }
 
-.prompt { margin: 0; padding: clamp(16px, 2.5vw, 24px) clamp(16px, 2.5vw, 26px); background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r3); font: 400 13.5px/1.68 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; box-shadow: var(--shadow-card); }
+.prompt { margin: 0; padding: clamp(16px, 2.5vw, 24px) clamp(16px, 2.5vw, 26px); background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r3); font: 400 13.5px/1.68 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .js .prompt { border-radius: 0 0 var(--r3) var(--r3); }
 .prompt .h { font-weight: 700; color: var(--ink); }
 .prompt .m { color: var(--accent); font-weight: 600; }
