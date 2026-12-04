@@ -25,15 +25,16 @@
 // Windows: системный буфер там хранит переводы строк как CRLF, поэтому текст из буфера приводится к LF (текст <pre> и
 // скачанный файл сравниваются как есть), а дерево процессов Chrome завершается через taskkill.
 import { spawn } from "node:child_process";
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const TOTAL_TIMEOUT = 120_000; // весь тест; обычно он занимает секунды
-const CALL_TIMEOUT = 15_000; // один вызов CDP
+const CALL_TIMEOUT = 30_000; // один вызов CDP (на нагруженном раннере холодный старт Chrome может превысить 15 с)
 const WAIT_TIMEOUT = 4_000; // ожидание изменения на странице
+const DOWNLOAD_TIMEOUT = 15_000; // завершение записи файла менеджером загрузок Chrome
 const QUIET = 250; // сколько ждать, чтобы убедиться, что копирования и скачивания не произошло
 const SHOWN = 12; // сколько расхождений печатать подробно
 const CHROME_NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
@@ -368,7 +369,11 @@ cdp.on((message) => {
   if (message.method === "Browser.downloadWillBegin") downloads.push({ ...message.params, state: "begin" });
   if (message.method === "Browser.downloadProgress") {
     const item = downloads.find((d) => d.guid === message.params.guid);
-    if (item && message.params.state !== "inProgress") item.state = message.params.state;
+    if (item) {
+      item.receivedBytes = message.params.receivedBytes;
+      item.totalBytes = message.params.totalBytes;
+      if (message.params.state !== "inProgress" || item.state === "begin") item.state = message.params.state;
+    }
   }
 });
 
@@ -503,7 +508,8 @@ async function download(scenario) {
   await click(`#${scenario.id} [data-action="download"]`);
   const item = await waitFor(
     () => downloads.slice(before).find((d) => d.state === "completed"),
-    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state })))})`,
+    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes })))}, файлы: ${show(readdirSync(dir))})`,
+    DOWNLOAD_TIMEOUT,
   );
   // Скачивания страницы считаются по событиям браузера, а не по каталогу: Chrome на Windows иногда кладет туда
   // свой служебный downloads.htm, который страница не скачивала.
