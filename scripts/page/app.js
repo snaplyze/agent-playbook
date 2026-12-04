@@ -219,12 +219,24 @@
     }).join("\n");
   }
 
+  function isSameState(param, a, b) {
+    if (param.choices) {
+      if (a.picked.length !== b.picked.length) return false;
+      const sa = [...a.picked].sort(), sb = [...b.picked].sort();
+      return sa.every((v, k) => v === sb[k]);
+    }
+    return a.index === b.index && clean(a.input || "") === clean(b.input || "");
+  }
+
   sections.forEach((section) => {
     const pre = section.querySelector(".prompt");
     // Текст по умолчанию — то, что собрала сборка и показывает <pre> до первой отрисовки.
     const defaultText = pre.textContent;
     const model = modelOf(data.find((item) => item.id === section.id), defaultText);
     const meta = section.querySelector(".meta");
+    const budget = section.querySelector(".budget");
+    const budgetFill = section.querySelector(".budget-fill");
+    const changedPill = section.querySelector(".changed-pill");
     const bar = section.querySelector(".bar");
     const resetButton = section.querySelector('[data-action="reset"]');
     const fields = [...section.querySelectorAll(".field[data-index]")];
@@ -238,7 +250,18 @@
     }
     fields.forEach((field) => {
       const param = model.params[field.dataset.index];
-      if (param.choices) return;
+      if (param.choices) {
+        const toggle = field.querySelector('[data-action="toggle-chips"]');
+        if (toggle) {
+          toggle.addEventListener("click", () => {
+            const inputs = [...field.querySelectorAll("input")];
+            const turnOn = inputs.every((input) => !input.checked);
+            inputs.forEach((input) => { input.checked = turnOn; });
+            render();
+          });
+        }
+        return;
+      }
       selects.set(field, makeSelect(field, param, () => {
         render();
         const input = field.querySelector(".extra-input:not([hidden])");
@@ -256,11 +279,20 @@
     // Синхронизация: приводит элементы управления и то, что из них следует (видимость поля значения,
     // подсказка, aria-invalid), к состоянию. Повторный вызов с тем же состоянием ничего не меняет.
     function sync(field, state) {
-      const param = model.params[field.dataset.index];
+      const index = Number(field.dataset.index);
+      const param = model.params[index];
+      const dirty = !isSameState(param, state, model.defaults[index]);
+      field.dataset.dirty = String(dirty);
       if (param.choices) {
         field.querySelectorAll("input").forEach((input) => { input.checked = state.picked.includes(input.value); });
+        const countEl = field.querySelector(".field-count");
+        if (countEl) countEl.textContent = state.picked.length + " из " + param.choices.length;
+        const toggle = field.querySelector('[data-action="toggle-chips"]');
+        if (toggle) toggle.textContent = state.picked.length ? "Снять все" : "Выбрать все";
         return;
       }
+      const badge = field.querySelector(".field-badge");
+      if (badge) badge.hidden = !dirty;
       selects.get(field).set(state.index);
       const option = param.option[state.index];
       const input = field.querySelector(".extra-input");
@@ -286,11 +318,21 @@
       const changed = previous ? lines.map((line, i) => line !== previous[i] ? i : -1).filter((i) => i >= 0) : [];
       previous = lines;
       pre.innerHTML = highlight(text, { first: result.first, count: lines.length }, changed);
+      const dirtyCount = fields.filter((field) => field.dataset.dirty === "true").length;
+      if (changedPill) {
+        changedPill.hidden = dirtyCount === 0;
+        if (dirtyCount) changedPill.textContent = "Изменено: " + dirtyCount;
+      }
       // Предел длины: пометка у счетчика всегда видна, объявление для чтения с экрана — один раз при пересечении
       // предела, а не на каждый символ ввода. Копирование и скачивание остаются доступны.
       const longer = text.length > limit;
+      const ratio = Math.min(100, (text.length / limit) * 100);
       meta.textContent = count(text.length) + (longer ? " — больше " + limit.toLocaleString("ru-RU") : "");
       meta.classList.toggle("is-over", longer);
+      if (budget && budgetFill) {
+        budget.dataset.state = longer ? "over" : "ok";
+        budgetFill.style.setProperty("--fill", ratio.toFixed(1) + "%");
+      }
       if (longer && !over) toast("warn", "Промпт длиннее " + count(limit) + ": клиент может не принять его одним сообщением", 8000);
       over = longer;
       changed.forEach((i) => replay(fields[i], "is-pulse"));
@@ -350,7 +392,7 @@
       document.body.append(link);
       link.click();
       link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
       done(event.currentTarget, "Скачано", "ok", "Файл " + section.dataset.file + " скачан");
     });
     if (resetButton) resetButton.addEventListener("click", () => {

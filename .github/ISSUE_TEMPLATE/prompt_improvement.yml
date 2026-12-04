@@ -1,0 +1,29 @@
+name: Предложение по промптам или странице
+description: Новый параметр, улучшение правил, сценария или UX страницы
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Что улучшить
+      options:
+        - Общие правила (src/rules.md)
+        - Сценарий 00–04 (src/scenarios/)
+        - Параметры (src/scenarios.toml)
+        - Страница параметров (UI/UX)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какую проблему это решает
+      description: В каком сценарии работы агента или пользователя сейчас возникает сбой или неудобство.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Предлагаемое изменение
+      description: Опишите желаемое поведение (без привязки к конкретным клиентам и версиям).
+    validations:
+      required: true
