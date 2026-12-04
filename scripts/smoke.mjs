@@ -288,7 +288,7 @@ async function waitFor(predicate, what, timeout = WAIT_TIMEOUT) {
   for (;;) {
     const value = await predicate();
     if (value) return value;
-    if (Date.now() > until) throw new Error(`не дождались: ${what}`);
+    if (Date.now() > until) throw new Error(`не дождались: ${typeof what === "function" ? what() : what}`);
     await sleep(15);
   }
 }
@@ -501,7 +501,10 @@ async function download(scenario) {
   await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir, eventsEnabled: true });
   const before = downloads.length;
   await click(`#${scenario.id} [data-action="download"]`);
-  const item = await waitFor(() => downloads.slice(before).find((d) => d.state === "completed"), "скачивание не завершилось");
+  const item = await waitFor(
+    () => downloads.slice(before).find((d) => d.state === "completed"),
+    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state })))})`,
+  );
   // Скачивания страницы считаются по событиям браузера, а не по каталогу: Chrome на Windows иногда кладет туда
   // свой служебный downloads.htm, который страница не скачивала.
   const started = downloads.slice(before);

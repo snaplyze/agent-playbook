@@ -205,7 +205,7 @@ html:not(.js) .params, html:not(.js) .theme { display: none; }
 .bar-meta { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 16px; border: 1px solid transparent; border-radius: var(--r2); font: 600 14.5px/1.2 var(--sans); cursor: pointer; transition: background var(--d2) var(--ease), color var(--d2) var(--ease), border-color var(--d2) var(--ease), transform var(--d1) var(--ease), box-shadow var(--d2) var(--ease); }
 .btn:active { transform: translateY(1px) scale(.98); }
-.btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); min-width: 13.2em; }
+.btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); min-width: 15em; }
 .btn-secondary { background: var(--well); color: var(--ink); border-color: var(--rule-strong); }
 @media (hover: hover) {
   .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }
