@@ -720,6 +720,10 @@ def check(scenarios, rules, built, variants, files, readme, current_readme):
 # --- Страница ----------------------------------------------------------------------------------
 
 ICON = {
+    "brand": '<svg class="icon icon-brand" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4.5" stroke-width="1.8"/>'
+             '<path d="M8 8.5h8M8 12h5.5M8 15.5h8" stroke-width="1.8"/><circle cx="16.2" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>',
+    "github": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.32.06.44-.14.44-.31v-1.1c-1.8.39-2.18-.77-2.18-.77-.3-.75-.72-.95-.72-.95-.59-.4.04-.39.04-.39.65.05 1 .67 1 .67.58 1 1.52.71 1.9.54.06-.42.23-.71.41-.87-1.44-.16-2.95-.72-2.95-3.2 0-.71.25-1.29.67-1.74-.07-.16-.29-.82.06-1.72 0 0 .55-.18 1.79.66a6.2 6.2 0 0 1 3.26 0c1.24-.84 1.79-.66 1.79-.66.35.9.13 1.56.06 1.72.42.45.67 1.03.67 1.74 0 2.49-1.52 3.04-2.96 3.2.23.2.44.6.44 1.2v1.79c0 .17.12.37.45.31A6.5 6.5 0 0 0 8 1.5Z"/></svg>',
+    "file": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.2h5.2L12.5 5.5v8.3a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .5-.8Z"/><path d="M9 2.3V5.8h3.4"/></svg>',
     "check": '<svg class="icon icon-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.6l2.8 2.8 6.2-6.6"/></svg>',
     "chevron": '<svg class="icon icon-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.5l4 3.5 4-3.5"/></svg>',
     "copy": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/>'
@@ -748,7 +752,9 @@ def param_field(scenario, index, param):
                         f'<span class="chip-box" aria-hidden="true">{ICON["check"]}</span><span>{esc(c)}</span></label>'
                         for c in param["choices"])
         return (f'<div class="field wide" data-index="{index}" role="group" aria-labelledby="{fid}-label" '
-                f'aria-describedby="{fid}-help"><span class="label" id="{fid}-label">{esc(param["key"])}</span>'
+                f'aria-describedby="{fid}-help"><div class="field-head"><span class="label" id="{fid}-label">{esc(param["key"])}</span>'
+                f'<div class="field-tools"><span class="field-count"></span>'
+                f'<button type="button" class="chip-toggle" data-action="toggle-chips"></button></div></div>'
                 f'<div class="chips">{chips}</div>{help_html}</div>')
     options = "".join(
         f'<li class="option" role="option" id="{fid}-o{i}" data-value="{i}" aria-selected="{"true" if i == state["index"] else "false"}">'
@@ -760,7 +766,8 @@ def param_field(scenario, index, param):
                   f'<p class="note" id="{fid}-note" hidden>Нужно значение: без него промпт не скопируется.</p>')
     extra = f'<div class="extra" data-open="false"><div>{extra}</div></div>' if extra else ""
     # Комбобокс по образцу WAI-ARIA APG «Select-Only Combobox»: кнопка-триггер + список в popover.
-    return (f'<div class="field" data-index="{index}"><label class="label" id="{fid}-label" for="{fid}">{esc(param["key"])}</label>'
+    return (f'<div class="field" data-index="{index}"><div class="field-head"><label class="label" id="{fid}-label" for="{fid}">{esc(param["key"])}</label>'
+            f'<span class="field-badge" hidden>изменено</span></div>'
             f'<div class="select"><button type="button" class="select-trigger" id="{fid}" role="combobox" '
             f'aria-haspopup="listbox" aria-expanded="false" aria-controls="{fid}-list" aria-describedby="{fid}-help" '
             f'popovertarget="{fid}-pop" data-value="{state["index"]}"><span class="select-value">{esc(param["option"][state["index"]]["label"])}</span>'
@@ -774,11 +781,15 @@ def scenario_section(scenario, built):
     fields = "".join(param_field(scenario, i, p) for i, p in enumerate(scenario["params"]))
     sid, num, file = (html.escape(scenario[key]) for key in ("id", "num", "file"))
     params = (f'<div class="params" role="group" aria-labelledby="{sid}-params"><div class="params-head">'
-              f'<h3 id="{sid}-params">Параметры</h3><button type="button" class="btn-text" data-action="reset" disabled>'
-              f'{ICON["reset"]}Сбросить</button></div><div class="fields">{fields}</div></div>') if fields else ""
+              f'<div class="params-title"><h3 id="{sid}-params">Параметры</h3><span class="changed-pill" hidden></span></div>'
+              f'<button type="button" class="btn-text" data-action="reset" disabled>'
+              f'{ICON["reset"]}<span>Сбросить</span></button></div><div class="fields">{fields}</div></div>') if fields else ""
     return f"""
 <section class="scenario" id="{sid}" aria-labelledby="{sid}-title" data-file="{file}">
-  <h2 id="{sid}-title"><span class="num">{num}</span>{html.escape(scenario['name'])}</h2>
+  <div class="scenario-head">
+    <h2 id="{sid}-title"><span class="num">{num}</span><span>{html.escape(scenario['name'])}</span></h2>
+    <span class="file-pill" aria-hidden="true">{ICON["file"]}<span>{file}</span></span>
+  </div>
   <dl class="facts">
     <div><dt>Когда</dt><dd>{inline(scenario['when'])}</dd></div>
     <div><dt>Результат</dt><dd>{inline(scenario['result'])}</dd></div>
@@ -787,9 +798,14 @@ def scenario_section(scenario, built):
   {params}
   <div class="bar-sentinel" aria-hidden="true"></div>
   <div class="bar">
-    <button type="button" class="btn btn-primary" data-action="copy"><span class="btn-icons">{ICON["copy"]}{ICON["check"]}</span><span class="btn-label">Скопировать промпт</span></button>
-    <button type="button" class="btn btn-secondary" data-action="download"><span class="btn-icons">{ICON["download"]}{ICON["check"]}</span><span class="btn-label">Скачать .md</span></button>
-    <span class="meta"></span>
+    <div class="bar-actions">
+      <button type="button" class="btn btn-primary" data-action="copy"><span class="btn-icons">{ICON["copy"]}{ICON["check"]}</span><span class="btn-label">Скопировать промпт</span></button>
+      <button type="button" class="btn btn-secondary" data-action="download"><span class="btn-icons">{ICON["download"]}{ICON["check"]}</span><span class="btn-label">Скачать .md</span></button>
+    </div>
+    <div class="bar-meta">
+      <span class="meta"></span>
+      <span class="budget" aria-hidden="true"><span class="budget-fill"></span></span>
+    </div>
   </div>
   <pre class="prompt" tabindex="0" aria-label="Текст промпта">
 {html.escape(built, quote=False)}</pre>
@@ -887,6 +903,7 @@ def render_site(scenarios, built):
         "RAIL": rail,
         "SECTIONS": "".join(scenario_section(s, t) for s, t in zip(scenarios, built)),
         "DATA": json.dumps({"missing": MISSING, "limit": PROMPT_LIMIT, "scenarios": data}, ensure_ascii=False).translate(JSON_ESCAPES),
+        "ICON_BRAND": ICON["brand"], "ICON_GITHUB": ICON["github"],
         "ICON_AUTO": ICON["auto"], "ICON_SUN": ICON["sun"], "ICON_MOON": ICON["moon"],
         "REPO": html.escape(REPO), "BUILT": built_from,
     }, "page.html")
