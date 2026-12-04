@@ -1,0 +1,34 @@
+name: Сообщить об ошибке
+description: Ошибка в тексте промпта, на странице параметров или в сборке / CI
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Область
+      options:
+        - Текст промпта (src/ или prompts/)
+        - Страница параметров (GitHub Pages)
+        - Сборка и проверки (build.py, parity.mjs, smoke.mjs)
+        - Документация (README, план)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Что пошло не так
+      description: Опишите проблему и как её воспроизвести.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое поведение
+      description: Какой результат ожидался.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Среда (если важно)
+      description: ОС, браузер, версия Python / Node.js (без секретов и личных путей).

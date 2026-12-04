@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Страница выбора параметров (GitHub Pages)
+    url: https://snaplyze.github.io/agent-playbook/
+    about: Открыть интерактивную страницу сборки и копирования промптов
