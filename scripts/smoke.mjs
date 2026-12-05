@@ -394,7 +394,11 @@ await page("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.sear
 await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
 await page("Emulation.setFocusEmulationEnabled", { enabled: true });
 await page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+const downloadDir = mkdtempSync(join(temp, "downloads-"));
 await cdp.send("Browser.grantPermissions", { origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+// Однократная настройка каталога загрузок с allowAndName (имя файла на диске = guid): исключает коллизии
+// одинаковых имён и гонку пересоздания делегата загрузок при многократных вызовах setDownloadBehavior.
+await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: downloadDir, eventsEnabled: true });
 
 async function ev(expression, { awaitPromise = false, userGesture = false } = {}) {
   const result = await page("Runtime.evaluate", { expression, returnByValue: true, awaitPromise, userGesture });
@@ -507,20 +511,18 @@ async function copy(scenario) {
 }
 
 async function download(scenario) {
-  const dir = mkdtempSync(join(temp, "download-"));
-  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir, eventsEnabled: true });
   const before = downloads.length;
   await click(`#${scenario.id} [data-action="download"]`);
   const item = await waitFor(
     () => downloads.slice(before).find((d) => d.state === "completed"),
-    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes })))}, файлы: ${show(readdirSync(dir))})`,
+    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes })))}, файлы: ${show(readdirSync(downloadDir))})`,
     DOWNLOAD_TIMEOUT,
   );
   // Скачивания страницы считаются по событиям браузера, а не по каталогу: Chrome на Windows иногда кладет туда
   // свой служебный downloads.htm, который страница не скачивала.
   const started = downloads.slice(before);
   if (started.length !== 1) throw new Error(`скачиваний ${started.length}, ожидалось одно: ${show(started.map((d) => `${d.suggestedFilename} ← ${d.url}`))}`);
-  return { name: item.suggestedFilename, text: readFileSync(join(dir, item.suggestedFilename), "utf8") };
+  return { name: item.suggestedFilename, text: readFileSync(join(downloadDir, item.guid), "utf8") };
 }
 
 // --- Проверки сценариев -----------------------------------------------------------------------------------
