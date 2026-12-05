@@ -53,8 +53,11 @@ function die(message) {
 }
 
 let finishing = false;
+let chromeStderr = () => "";
 function abort(message) {
   console.error(`smoke: ${message}`);
+  const tail = chromeStderr().trim();
+  if (tail) console.error(`smoke: stderr Chrome:\n${tail}`);
   finish(1);
 }
 
@@ -172,6 +175,7 @@ const FLAGS = [
   "--headless=new",
   "--remote-debugging-port=0", // порт выберет Chrome и запишет в DevToolsActivePort
   "--no-first-run", "--no-default-browser-check",
+  "--disable-gpu", "--no-proxy-server", // на headless Linux без дисплея/D-Bus иначе может зависать первая навигация
   "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update",
   "--disable-dev-shm-usage", // в контейнерах /dev/shm мал
   "--mute-audio", "--password-store=basic",
@@ -204,7 +208,7 @@ async function launch(bin, extraFlags, profile) {
       // Файла еще нет или Chrome его пишет (на Windows чтение дает EBUSY): ждем дальше.
     }
     const [port, path] = text.split("\n");
-    if (port && path) return { child, gone, wsUrl: `ws://127.0.0.1:${port}${path}` };
+    if (port && path) return { child, gone, wsUrl: `ws://127.0.0.1:${port}${path}`, stderr: () => stderr };
     await sleep(40);
   }
   const early = Boolean(exited && !exited.error); // завершился сам, не успев открыть порт: признак отказа песочницы
@@ -326,6 +330,7 @@ if (launched.error) {
   console.error("smoke: Chrome с песочницей не стартовал, запущен с --no-sandbox");
   launched = retry;
 }
+chromeStderr = launched.stderr;
 
 const cdp = await Cdp.connect(launched.wsUrl);
 // Штатное закрытие идет до завершения процессов: только после Browser.close Chrome удаляет свой каталог
@@ -380,7 +385,11 @@ cdp.on((message) => {
 await page("Page.enable");
 await page("Runtime.enable");
 await page("Log.enable");
-await page("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+// Перехватываем только сетевые схемы: внешние запросы блокируются, а внутренние blob:/data: не ставятся на паузу
+// в FetchHandler (иначе в chrome-headless-shell blob-скачивание может зависать в inProgress при 100% байт).
+await page("Fetch.enable", {
+  patterns: ["http://*", "https://*", "ws://*", "wss://*", "ftp://*"].map((urlPattern) => ({ urlPattern })),
+});
 // Нарушения CSP страницы: событие securitypolicyviolation собирается с самого начала загрузки документа.
 await page("Page.addScriptToEvaluateOnNewDocument", { source: `window.__violations = [];
   document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + (e.blockedURI || e.sample || "")), true);` });
@@ -389,7 +398,11 @@ await page("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.sear
 await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
 await page("Emulation.setFocusEmulationEnabled", { enabled: true });
 await page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+const downloadDir = mkdtempSync(join(temp, "downloads-"));
 await cdp.send("Browser.grantPermissions", { origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+// Однократная настройка каталога загрузок с allowAndName (имя файла на диске = guid): исключает коллизии
+// одинаковых имён и гонку пересоздания делегата загрузок при многократных вызовах setDownloadBehavior.
+await cdp.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: downloadDir, eventsEnabled: true });
 
 async function ev(expression, { awaitPromise = false, userGesture = false } = {}) {
   const result = await page("Runtime.evaluate", { expression, returnByValue: true, awaitPromise, userGesture });
@@ -502,20 +515,18 @@ async function copy(scenario) {
 }
 
 async function download(scenario) {
-  const dir = mkdtempSync(join(temp, "download-"));
-  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir, eventsEnabled: true });
   const before = downloads.length;
   await click(`#${scenario.id} [data-action="download"]`);
   const item = await waitFor(
     () => downloads.slice(before).find((d) => d.state === "completed"),
-    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes })))}, файлы: ${show(readdirSync(dir))})`,
+    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes })))}, файлы: ${show(readdirSync(downloadDir))})`,
     DOWNLOAD_TIMEOUT,
   );
   // Скачивания страницы считаются по событиям браузера, а не по каталогу: Chrome на Windows иногда кладет туда
   // свой служебный downloads.htm, который страница не скачивала.
   const started = downloads.slice(before);
   if (started.length !== 1) throw new Error(`скачиваний ${started.length}, ожидалось одно: ${show(started.map((d) => `${d.suggestedFilename} ← ${d.url}`))}`);
-  return { name: item.suggestedFilename, text: readFileSync(join(dir, item.suggestedFilename), "utf8") };
+  return { name: item.suggestedFilename, text: readFileSync(join(downloadDir, item.guid), "utf8") };
 }
 
 // --- Проверки сценариев -----------------------------------------------------------------------------------
