@@ -385,7 +385,11 @@ cdp.on((message) => {
 await page("Page.enable");
 await page("Runtime.enable");
 await page("Log.enable");
-await page("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+// Перехватываем только сетевые схемы: внешние запросы блокируются, а внутренние blob:/data: не ставятся на паузу
+// в FetchHandler (иначе в chrome-headless-shell blob-скачивание может зависать в inProgress при 100% байт).
+await page("Fetch.enable", {
+  patterns: ["http://*", "https://*", "ws://*", "wss://*", "ftp://*"].map((urlPattern) => ({ urlPattern })),
+});
 // Нарушения CSP страницы: событие securitypolicyviolation собирается с самого начала загрузки документа.
 await page("Page.addScriptToEvaluateOnNewDocument", { source: `window.__violations = [];
   document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + (e.blockedURI || e.sample || "")), true);` });
