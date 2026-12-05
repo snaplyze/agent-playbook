@@ -53,8 +53,11 @@ function die(message) {
 }
 
 let finishing = false;
+let chromeStderr = () => "";
 function abort(message) {
   console.error(`smoke: ${message}`);
+  const tail = chromeStderr().trim();
+  if (tail) console.error(`smoke: stderr Chrome:\n${tail}`);
   finish(1);
 }
 
@@ -172,6 +175,7 @@ const FLAGS = [
   "--headless=new",
   "--remote-debugging-port=0", // порт выберет Chrome и запишет в DevToolsActivePort
   "--no-first-run", "--no-default-browser-check",
+  "--disable-gpu", "--no-proxy-server", // на headless Linux без дисплея/D-Bus иначе может зависать первая навигация
   "--disable-extensions", "--disable-sync", "--disable-background-networking", "--disable-component-update",
   "--disable-dev-shm-usage", // в контейнерах /dev/shm мал
   "--mute-audio", "--password-store=basic",
@@ -204,7 +208,7 @@ async function launch(bin, extraFlags, profile) {
       // Файла еще нет или Chrome его пишет (на Windows чтение дает EBUSY): ждем дальше.
     }
     const [port, path] = text.split("\n");
-    if (port && path) return { child, gone, wsUrl: `ws://127.0.0.1:${port}${path}` };
+    if (port && path) return { child, gone, wsUrl: `ws://127.0.0.1:${port}${path}`, stderr: () => stderr };
     await sleep(40);
   }
   const early = Boolean(exited && !exited.error); // завершился сам, не успев открыть порт: признак отказа песочницы
@@ -326,6 +330,7 @@ if (launched.error) {
   console.error("smoke: Chrome с песочницей не стартовал, запущен с --no-sandbox");
   launched = retry;
 }
+chromeStderr = launched.stderr;
 
 const cdp = await Cdp.connect(launched.wsUrl);
 // Штатное закрытие идет до завершения процессов: только после Browser.close Chrome удаляет свой каталог
