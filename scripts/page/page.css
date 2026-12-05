@@ -126,7 +126,7 @@ html:not(.js) .params, html:not(.js) .theme { display: none; }
 @media (hover: hover) { .btn-text:hover { background: var(--accent-wash); } }
 .fields { display: grid; gap: 16px 18px; grid-template-columns: minmax(0, 1fr); }
 @container (min-width: 560px) { .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (min-width: 760px) { .fields { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (min-width: 760px) { .fields:has(> .field:not(.wide):nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .field { display: grid; gap: 8px; align-content: start; min-width: 0; }
 .field.wide { grid-column: 1 / -1; }
 .field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
@@ -141,7 +141,7 @@ html:not(.js) .params, html:not(.js) .theme { display: none; }
 @keyframes label-pulse { 0%, 40% { color: var(--accent); } }
 .help { margin: 0; font-size: 12.8px; line-height: 1.45; color: var(--ink-soft); }
 
-.select { position: relative; }
+.select { position: relative; min-width: 0; }
 .select-trigger { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 9px 12px 9px 13px; text-align: left; font: 500 15px/1.3 var(--sans); color: var(--ink); background: var(--well); border: 1px solid var(--rule-strong); border-radius: var(--r2); cursor: pointer; transition: border-color var(--d2) var(--ease), background var(--d2) var(--ease), box-shadow var(--d2) var(--ease), transform var(--d1) var(--ease); }
 .field[data-dirty="true"] .select-trigger { border-color: var(--accent); background: var(--accent-wash); color: var(--accent-ink); }
 .select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

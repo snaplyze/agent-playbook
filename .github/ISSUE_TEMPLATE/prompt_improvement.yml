@@ -8,7 +8,7 @@ body:
       label: Что улучшить
       options:
         - Общие правила (src/rules.md)
-        - Сценарий 00–04 (src/scenarios/)
+        - Сценарий 00–05 (src/scenarios/)
         - Параметры (src/scenarios.toml)
         - Страница параметров (UI/UX)
     validations:

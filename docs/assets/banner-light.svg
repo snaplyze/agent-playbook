@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-labelledby="title desc">
   <title id="title">agent-playbook — самодостаточные промпты для AI-агентов</title>
-  <desc id="desc">Набор из пяти самодостаточных промптов (00 Подготовка, 01 Аудит, 02 План, 03 Выполнение, 04 Публикация) и страница выбора параметров</desc>
+  <desc id="desc">Набор из шести самодостаточных промптов (00 Подготовка, 01 Аудит, 02 План, 03 Выполнение, 04 Публикация, 05 CI и тесты) и страница выбора параметров</desc>
   <defs>
     <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
       <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#DCE2EC" stroke-width="1"/>
@@ -21,72 +21,70 @@
     <rect width="1200" height="320" fill="url(#fade)"/>
     <rect x="0.5" y="0.5" width="1199" height="319" rx="19.5" fill="none" stroke="#DCE2EC"/>
 
-    <!-- Top accent bar -->
     <rect x="0" y="0" width="1200" height="4" fill="#1D4ED8"/>
 
-    <!-- Geometric brand mark -->
     <g transform="translate(56, 48)">
       <rect width="52" height="52" rx="13" fill="#1D4ED8"/>
       <path d="M15 19h22M15 26h14M15 33h22" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round"/>
       <circle cx="35.5" cy="26" r="2.6" fill="#93C5FD"/>
     </g>
 
-    <!-- Brand title & tagline -->
     <text x="128" y="83" fill="#0F172A" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="36" font-weight="800" letter-spacing="-0.8">agent-playbook</text>
     <rect x="420" y="57" width="84" height="30" rx="15" fill="#E8F0FE" stroke="#C7D9FC"/>
-    <text x="462" y="77" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">00–04</text>
+    <text x="462" y="77" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">00–05</text>
 
     <text x="56" y="142" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="500">Самодостаточные промпты и страница параметров для AI-агентов, работающих с кодом</text>
 
-    <!-- Five scenario folio cards -->
     <g transform="translate(56, 186)" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
-      <!-- 00 -->
       <g transform="translate(0, 0)">
-        <rect width="204" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
-        <rect x="14" y="14" width="34" height="24" rx="6" fill="#E9EEF6"/>
-        <text x="31" y="30" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">00</text>
-        <text x="14" y="58" fill="#0F172A" font-size="15.5" font-weight="700">Подготовка</text>
-        <text x="14" y="76" fill="#5B677B" font-size="12.5">AGENTS.md, CI, доступ</text>
+        <rect width="172" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
+        <rect x="13" y="13" width="32" height="23" rx="6" fill="#E9EEF6"/>
+        <text x="29" y="29" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">00</text>
+        <text x="13" y="56" fill="#0F172A" font-size="14.5" font-weight="700">Подготовка</text>
+        <text x="13" y="74" fill="#5B677B" font-size="12">AGENTS.md, CI, доступ</text>
       </g>
 
-      <!-- 01 (highlighted core step) -->
-      <g transform="translate(221, 0)">
-        <rect width="204" height="86" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5"/>
-        <rect x="14" y="14" width="34" height="24" rx="6" fill="#E8F0FE"/>
-        <text x="31" y="30" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">01</text>
-        <text x="14" y="58" fill="#0F172A" font-size="15.5" font-weight="700">Аудит</text>
-        <text x="14" y="76" fill="#475569" font-size="12.5">Находки → план</text>
+      <g transform="translate(183, 0)">
+        <rect width="172" height="86" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5"/>
+        <rect x="13" y="13" width="32" height="23" rx="6" fill="#E8F0FE"/>
+        <text x="29" y="29" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">01</text>
+        <text x="13" y="56" fill="#0F172A" font-size="14.5" font-weight="700">Аудит</text>
+        <text x="13" y="74" fill="#475569" font-size="12">12 областей → очередь</text>
       </g>
 
-      <!-- 02 -->
-      <g transform="translate(442, 0)">
-        <rect width="204" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
-        <rect x="14" y="14" width="34" height="24" rx="6" fill="#E9EEF6"/>
-        <text x="31" y="30" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">02</text>
-        <text x="14" y="58" fill="#0F172A" font-size="15.5" font-weight="700">Порядок в плане</text>
-        <text x="14" y="76" fill="#5B677B" font-size="12.5">Реестр и трекер</text>
+      <g transform="translate(366, 0)">
+        <rect width="172" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
+        <rect x="13" y="13" width="32" height="23" rx="6" fill="#E9EEF6"/>
+        <text x="29" y="29" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">02</text>
+        <text x="13" y="56" fill="#0F172A" font-size="14.5" font-weight="700">Порядок в плане</text>
+        <text x="13" y="74" fill="#5B677B" font-size="12">Реестр и трекер</text>
       </g>
 
-      <!-- 03 (highlighted core step) -->
-      <g transform="translate(663, 0)">
-        <rect width="204" height="86" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5"/>
-        <rect x="14" y="14" width="34" height="24" rx="6" fill="#E8F0FE"/>
-        <text x="31" y="30" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">03</text>
-        <text x="14" y="58" fill="#0F172A" font-size="15.5" font-weight="700">Выполнение</text>
-        <text x="14" y="76" fill="#475569" font-size="12.5">Проверки → PR → main</text>
+      <g transform="translate(549, 0)">
+        <rect width="172" height="86" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5"/>
+        <rect x="13" y="13" width="32" height="23" rx="6" fill="#E8F0FE"/>
+        <text x="29" y="29" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">03</text>
+        <text x="13" y="56" fill="#0F172A" font-size="14.5" font-weight="700">Выполнение</text>
+        <text x="13" y="74" fill="#475569" font-size="12">Проверки → PR → main</text>
       </g>
 
-      <!-- 04 -->
-      <g transform="translate(884, 0)">
-        <rect width="204" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
-        <rect x="14" y="14" width="34" height="24" rx="6" fill="#E9EEF6"/>
-        <text x="31" y="30" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="700">04</text>
-        <text x="14" y="58" fill="#0F172A" font-size="15.5" font-weight="700">Публикация</text>
-        <text x="14" y="76" fill="#5B677B" font-size="12.5">Сверка состава и refs</text>
+      <g transform="translate(732, 0)">
+        <rect width="172" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
+        <rect x="13" y="13" width="32" height="23" rx="6" fill="#E9EEF6"/>
+        <text x="29" y="29" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">04</text>
+        <text x="13" y="56" fill="#0F172A" font-size="14.5" font-weight="700">Публикация</text>
+        <text x="13" y="74" fill="#5B677B" font-size="12">Сверка состава и refs</text>
+      </g>
+
+      <g transform="translate(915, 0)">
+        <rect width="172" height="86" rx="12" fill="#FFFFFF" stroke="#DCE2EC"/>
+        <rect x="13" y="13" width="32" height="23" rx="6" fill="#E9EEF6"/>
+        <text x="29" y="29" text-anchor="middle" fill="#475569" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">05</text>
+        <text x="13" y="56" fill="#0F172A" font-size="14.5" font-weight="700">CI и тесты</text>
+        <text x="13" y="74" fill="#5B677B" font-size="12">Чистка и ускорение</text>
       </g>
     </g>
 
-    <!-- Right-top badges: zero deps & client-agnostic -->
     <g transform="translate(872, 54)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">
       <rect width="272" height="36" rx="10" fill="#FFFFFF" stroke="#DCE2EC"/>
       <circle cx="20" cy="18" r="4.5" fill="#157F53"/>
