@@ -762,15 +762,16 @@ def param_field(scenario, index, param):
     extra = ""
     if any("input" in o for o in param["option"]):
         extra += (f'<input type="text" class="extra-input" hidden autocomplete="off" spellcheck="false" '
-                  f'aria-label="{esc(param["key"])}: значение" aria-describedby="{fid}-note">'
-                  f'<p class="note" id="{fid}-note" hidden>Нужно значение: без него промпт не скопируется.</p>')
+                  f'aria-label="{esc(param["key"])}: значение">'
+                  f'<p class="note" id="{fid}-note" hidden>Нужно значение: без него промпт не скопируется и не скачается.</p>')
     extra = f'<div class="extra" data-open="false"><div>{extra}</div></div>' if extra else ""
     # Комбобокс по образцу WAI-ARIA APG «Select-Only Combobox»: кнопка-триггер + список в popover.
     return (f'<div class="field" data-index="{index}"><div class="field-head"><label class="label" id="{fid}-label" for="{fid}">{esc(param["key"])}</label>'
             f'<span class="field-badge" hidden>изменено</span></div>'
             f'<div class="select"><button type="button" class="select-trigger" id="{fid}" role="combobox" '
-            f'aria-haspopup="listbox" aria-expanded="false" aria-controls="{fid}-list" aria-describedby="{fid}-help" '
-            f'popovertarget="{fid}-pop" data-value="{state["index"]}"><span class="select-value">{esc(param["option"][state["index"]]["label"])}</span>'
+            f'aria-haspopup="listbox" aria-expanded="false" aria-controls="{fid}-list" '
+            f'aria-labelledby="{fid}-label {fid}-val" aria-describedby="{fid}-help" '
+            f'popovertarget="{fid}-pop" data-value="{state["index"]}"><span class="select-value" id="{fid}-val">{esc(param["option"][state["index"]]["label"])}</span>'
             f'{ICON["chevron"]}</button><div class="listbox-pop" id="{fid}-pop" popover>'
             f'<p class="listbox-title" aria-hidden="true">{esc(param["key"])}</p>'
             f'<ul class="listbox" id="{fid}-list" role="listbox" aria-labelledby="{fid}-label">{options}</ul></div></div>'
@@ -781,13 +782,13 @@ def scenario_section(scenario, built):
     fields = "".join(param_field(scenario, i, p) for i, p in enumerate(scenario["params"]))
     sid, num, file = (html.escape(scenario[key]) for key in ("id", "num", "file"))
     params = (f'<div class="params" role="group" aria-labelledby="{sid}-params"><div class="params-head">'
-              f'<div class="params-title"><h3 id="{sid}-params">Параметры</h3><span class="changed-pill" hidden></span></div>'
-              f'<button type="button" class="btn-text" data-action="reset" disabled>'
+              f'<div class="params-title"><h3 id="{sid}-params" tabindex="-1">Параметры</h3><span class="changed-pill" hidden></span></div>'
+              f'<button type="button" class="btn-text" data-action="reset" disabled aria-hidden="true">'
               f'{ICON["reset"]}<span>Сбросить</span></button></div><div class="fields">{fields}</div></div>') if fields else ""
     return f"""
 <section class="scenario" id="{sid}" aria-labelledby="{sid}-title" data-file="{file}">
   <div class="scenario-head">
-    <h2 id="{sid}-title"><span class="num">{num}</span><span>{html.escape(scenario['name'])}</span></h2>
+    <h2 id="{sid}-title"><span class="num">{num}</span> <span>{html.escape(scenario['name'])}</span></h2>
     <span class="file-pill" aria-hidden="true">{ICON["file"]}<span>{file}</span></span>
   </div>
   <dl class="facts">
@@ -887,7 +888,7 @@ def render_site(scenarios, built):
     """Текст страницы из scripts/page/ и сценариев; ошибка шаблона (неизвестная метка и т. п.) — fail."""
     data = [page_scenario(s) for s in scenarios]
     rail = "".join(f'<li><a href="#{html.escape(s["id"])}" data-id="{html.escape(s["id"])}">'
-                   f'<span class="num">{html.escape(s["num"])}</span><span class="name">{html.escape(s["name"])}</span></a></li>'
+                   f'<span class="num">{html.escape(s["num"])}</span> <span class="name">{html.escape(s["name"])}</span></a></li>'
                    for s in scenarios)
     sha = html.escape(os.environ.get("GITHUB_SHA", "")[:7])
     built_from = f' Собрано из коммита <a href="https://github.com/{html.escape(REPO)}/commit/{sha}">{sha}</a>.' if sha else ""
