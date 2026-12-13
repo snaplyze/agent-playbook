@@ -11,7 +11,10 @@
   const esc = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const plural = (n) => n % 10 === 1 && n % 100 !== 11 ? "символ" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "символа" : "символов";
   const count = (n) => n.toLocaleString("ru-RU") + " " + plural(n);
-  const replay = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
+  const replay = (el, cls) => {
+    if (el.classList.contains(cls)) { el.classList.remove(cls); void el.offsetWidth; }
+    el.classList.add(cls);
+  };
 
   // --- Тема: системная, светлая или тёмная; выбор хранится в localStorage. Цвет theme-color — фон страницы
   // (--paper) выбранной темы: единственный источник цветов — CSS.
@@ -42,16 +45,29 @@
     el.style.setProperty("--life", life + "ms");
     el.innerHTML = TOAST_ICON[kind] + "<span></span>";
     el.lastElementChild.textContent = text;
+    let remaining = life, startedAt = Date.now(), timer = 0;
+    const arm = () => {
+      clearTimeout(timer);
+      startedAt = Date.now();
+      timer = setTimeout(leave, reduced.matches ? remaining : remaining + 200);
+    };
     const leave = () => {
-      if (el.classList.contains("is-leaving")) return;
+      clearTimeout(timer);
+      if (!el.isConnected || el.classList.contains("is-leaving")) return;
       el.classList.add("is-leaving");
       el.addEventListener("animationend", (e) => { if (e.animationName === "toast-out") el.remove(); });
       setTimeout(() => el.remove(), 600);
     };
+    el.addEventListener("pointerenter", () => {
+      clearTimeout(timer);
+      remaining = Math.max(400, remaining - (Date.now() - startedAt));
+    });
+    el.addEventListener("pointerleave", () => { if (!el.classList.contains("is-leaving")) arm(); });
     el.addEventListener("animationend", (e) => { if (e.animationName === "toast-life") leave(); });
     el.addEventListener("click", leave);
     while (toasts.children.length >= 3) toasts.firstElementChild.remove();
     toasts.append(el);
+    arm();
   }
 
   // --- Кастомный select: WAI-ARIA APG «Select-Only Combobox» (фокус остаётся на кнопке,
@@ -210,7 +226,9 @@
     rail.style.setProperty("--ind-h", link.offsetHeight + "px");
     if (stacked.matches) rail.scrollTo({ left: link.offsetLeft - (rail.clientWidth - link.offsetWidth) / 2, behavior: reduced.matches ? "auto" : "smooth" });
   }
+  const ready = new Map();
   function show(id, scroll) {
+    ready.get(id)?.();
     sections.forEach((section) => { section.hidden = section.id !== id; });
     links.forEach((link) => link.dataset.id === id ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current"));
     moveIndicator();
@@ -252,25 +270,23 @@
   }
   addEventListener("popstate", syncFromHash);
   addEventListener("hashchange", syncFromHash);
-  show(activeId, false);
-  // Браузер прокрутил к якорю до того, как скрипт спрятал остальные промпты: выравниваем заново.
-  if (hashId()) document.getElementById(activeId).scrollIntoView({ block: "start" });
   addEventListener("resize", moveIndicator);
   if (document.fonts) document.fonts.ready.then(moveIndicator);
 
-  // Подсветка: строки параметров — по их месту в тексте (range.first и далее, по одной на параметр).
-  function highlight(text, range, changed) {
-    return text.split("\n").map((line, n) => {
-      let out = esc(line);
-      if (/^#{1,6} /.test(line)) return '<span class="h">' + out + "</span>";
-      out = out.replace(/^(\s*)(- |\d+\. )/, '$1<span class="m">$2</span>');
-      out = out.replace(/`([^`]+)`/g, '<span class="c">`$1`</span>');
-      out = out.replace(/\*\*(.+?)\*\*/g, '<span class="b">**$1**</span>');
-      const param = n - range.first;
-      if (param >= 0 && param < range.count) out = '<span class="p' + (changed.includes(param) ? " changed" : "") + '">' + out + "</span>";
-      return out;
-    }).join("\n");
+  // Подсветка: один проход на строку, чтобы пересечение `` ` `` и `**` во вводе не ломало вложенность тегов.
+  function highlightLine(line) {
+    if (/^#{1,6} /.test(line)) return '<span class="h">' + esc(line) + "</span>";
+    let prefix = "";
+    const marker = line.match(/^(\s*)(- |\d+\. )/);
+    if (marker) {
+      prefix = marker[1] + '<span class="m">' + marker[2] + "</span>";
+      line = line.slice(marker[0].length);
+    }
+    return prefix + esc(line).replace(/`([^`]+)`|\*\*([^`*]+(?:\*(?!\*)[^`*]*)*)\*\*/g, (match, code) =>
+      code !== undefined ? '<span class="c">' + match + "</span>" : '<span class="b">' + match + "</span>"
+    );
   }
+  const highlightBlock = (block) => block.split("\n").map(highlightLine).join("\n");
 
   function isSameState(param, a, b) {
     if (param.choices) {
@@ -296,7 +312,7 @@
     const fields = [...section.querySelectorAll(".field[data-index]")];
     const selects = new Map();
     const touched = new Set(); // поля, у которых пустое значение уже показано подсказкой
-    let text = "", previous = null, over = false;
+    let mounted = false, paramNodes = [], text = defaultText, previous = null, over = false;
 
     if ("IntersectionObserver" in window) {
       new IntersectionObserver(([entry]) => bar.classList.toggle("is-stuck", !entry.isIntersecting && entry.boundingClientRect.top < 0))
@@ -368,15 +384,36 @@
       }
       if (extra) extra.dataset.open = String(Boolean(input && !input.hidden));
     }
-    function render() {
-      fields.forEach((field) => sync(field, read(field)));
-      const states = fields.map(read);
+    function render({ initial = false, pulse = true } = {}) {
+      if (!mounted) { mounted = true; initial = true; }
+      const states = fields.map((field) => {
+        const state = read(field);
+        sync(field, state);
+        return state;
+      });
       const result = compose(model, states, missing);
       const lines = result.lines;
       text = result.text;
       const changed = previous ? lines.map((line, i) => line !== previous[i] ? i : -1).filter((i) => i >= 0) : [];
       previous = lines;
-      pre.innerHTML = highlight(text, { first: result.first, count: lines.length }, changed);
+      if (initial) {
+        if (lines.length) {
+          const beforeHtml = highlightBlock(model.before + "## Параметры");
+          const paramsHtml = lines.map((line) => '<span class="p">' + highlightLine(line) + "</span>").join("\n");
+          const afterHtml = model.after ? "\n" + highlightBlock(model.after.slice(1)) : "";
+          pre.innerHTML = beforeHtml + "\n" + paramsHtml + afterHtml;
+          paramNodes = [...pre.querySelectorAll(":scope > .p")];
+        } else {
+          pre.innerHTML = highlightBlock(text);
+          paramNodes = [];
+        }
+      } else {
+        changed.forEach((i) => {
+          const node = paramNodes[i];
+          node.innerHTML = highlightLine(lines[i]);
+          if (pulse) replay(node, "changed");
+        });
+      }
       const dirtyCount = fields.filter((field) => field.dataset.dirty === "true").length;
       if (changedPill) {
         changedPill.hidden = dirtyCount === 0;
@@ -394,7 +431,7 @@
       }
       if (longer && !over) toast("warn", "Промпт длиннее " + count(limit) + ": клиент может не принять его одним сообщением", 8000);
       over = longer;
-      changed.forEach((i) => replay(fields[i], "is-pulse"));
+      if (pulse) changed.forEach((i) => replay(fields[i], "is-pulse"));
       if (resetButton) {
         const cleanState = dirtyCount === 0;
         resetButton.disabled = cleanState;
@@ -402,11 +439,13 @@
       }
     }
     section.addEventListener("input", (event) => {
-      if (event.target.matches(".extra-input")) touched.add(event.target.closest(".field"));
-      render();
+      const typing = event.target.matches(".extra-input");
+      if (typing) touched.add(event.target.closest(".field"));
+      render({ pulse: !typing });
     });
+    pre.addEventListener("animationend", (e) => { if (e.animationName === "changed") e.target.classList.remove("changed"); });
     fields.forEach((field) => field.addEventListener("animationend", (e) => { if (e.animationName === "label-pulse") field.classList.remove("is-pulse"); }));
-    render();
+    ready.set(section.id, () => { if (!mounted) render({ initial: true }); });
 
     // Пустое обязательное значение: не отдаём промпт с меткой «не указано», а ведём к полю.
     function blocked() {
@@ -467,4 +506,8 @@
       toast("ok", "Параметры сброшены");
     });
   });
+
+  show(activeId, false);
+  // Браузер прокрутил к якорю до того, как скрипт спрятал остальные промпты: выравниваем заново.
+  if (hashId()) document.getElementById(activeId).scrollIntoView({ block: "start" });
 })();

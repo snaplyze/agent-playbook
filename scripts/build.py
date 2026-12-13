@@ -1058,7 +1058,7 @@ def render_site(scenarios, built):
     """Текст страницы из scripts/page/ и сценариев; ошибка шаблона (неизвестная метка и т. п.) — fail."""
     data = [page_scenario(s) for s in scenarios]
     rail = "".join(f'<li><a href="#{html.escape(s["id"])}" data-id="{html.escape(s["id"])}">'
-                   f'<span class="num">{html.escape(s["num"])}</span> <span class="name">{html.escape(s["name"])}</span></a></li>'
+                   f'<span class="num">{html.escape(s["num"])}</span> <span>{html.escape(s["name"])}</span></a></li>'
                    for s in scenarios)
     sha = html.escape(os.environ.get("GITHUB_SHA", "")[:7])
     built_from = f' Собрано из коммита <a href="https://github.com/{html.escape(REPO)}/commit/{sha}">{sha}</a>.' if sha else ""

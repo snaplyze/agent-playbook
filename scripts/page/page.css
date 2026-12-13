@@ -12,7 +12,7 @@
   --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
   --ease: cubic-bezier(.2, 0, 0, 1); --ease-out: cubic-bezier(.05, .7, .1, 1); --ease-in: cubic-bezier(.3, 0, .8, .15);
   --d1: 100ms; --d2: 180ms; --d3: 280ms;
-  --r1: 6px; --r2: 10px; --r3: 14px; --gutter: 20px; --bar-h: 96px;
+  --r1: 6px; --r2: 10px; --r3: 14px; --gutter: 20px;
   color-scheme: light;
 }
 /* Тёмная палитра записана дважды: для системной темы и для выбранной вручную. light-dark() не используется: в браузерах
@@ -76,9 +76,10 @@ code { font: 0.86em/1.4 var(--mono); background: var(--well); border: 1px solid 
 .intro { padding: clamp(14px, 2.2vw, 22px) 0 clamp(14px, 2vw, 18px); max-width: 52rem; }
 .intro h1 { font: 700 clamp(1.38rem, 1.05rem + 1.35vw, 2rem)/1.14 var(--sans); letter-spacing: -0.028em; margin: 0 0 6px; text-wrap: balance; }
 .intro p { font-size: clamp(0.92rem, .9rem + .15vw, 0.98rem); line-height: 1.5; color: var(--ink-soft); margin: 0; max-width: 46rem; text-wrap: pretty; }
+.noscript { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: var(--r1); background: var(--sheet); font-size: 13.5px; color: var(--ink-soft); }
 
 .layout { display: grid; grid-template-columns: clamp(212px, 20vw, 248px) minmax(0, 1fr); gap: clamp(24px, 3.5vw, 44px); align-items: start; padding-bottom: 64px; }
-.rail { position: sticky; top: 20px; }
+.rail { position: sticky; top: 20px; max-height: calc(100dvh - 40px); overflow-y: auto; padding: 4px; margin: -4px; }
 .rail-heading { margin: 0 0 8px 14px; font: 600 13px/1.2 var(--sans); color: var(--ink-faint); }
 .rail ul { position: relative; list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--rule); }
 .rail ul::before { content: ""; position: absolute; left: -2px; top: var(--ind-top, 0px); height: var(--ind-h, 44px); width: 3px; border-radius: 2px; background: var(--accent); transition: top var(--d3) var(--ease), height var(--d3) var(--ease); }
@@ -115,7 +116,7 @@ main { view-transition-name: main; min-width: 0; }
 .facts dd { margin: 0; line-height: 1.45; }
 
 .params { container-type: inline-size; background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r3); padding: 14px 18px 16px; margin: 0 0 14px; box-shadow: var(--shadow-card); }
-html:not(.js) .params, html:not(.js) .theme { display: none; }
+html:not(.js) .params, html:not(.js) .theme, html:not(.js) .rail ul::before { display: none; }
 .params-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; min-height: 30px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
 .params-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .params-head h3 { margin: 0; font: 600 15px/1.2 var(--sans); color: var(--ink); }
@@ -129,7 +130,7 @@ html:not(.js) .params, html:not(.js) .theme { display: none; }
 @container (min-width: 560px) { .fields:where(:has(> .field:not(.wide) ~ .field:not(.wide))) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (min-width: 760px) { .fields:where(:has(> .field:not(.wide) ~ .field:not(.wide) ~ .field:not(.wide))) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .field { display: grid; gap: 8px; align-content: start; min-width: 0; }
-.field.wide { grid-column: 1 / -1; }
+.field.wide, .field:has(.extra[data-open="true"]) { grid-column: 1 / -1; }
 .field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
 .field-tools { display: inline-flex; align-items: center; gap: 8px; }
 .field-count { font: 500 12.5px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-soft); }
@@ -257,7 +258,7 @@ footer p { margin: 0; max-width: 52rem; }
 
 @media (max-width: 960px) {
   .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .rail { position: static; }
+  .rail { position: static; max-height: none; overflow-y: visible; padding: 0; margin: 0; }
   .rail-heading { display: none; }
   .rail ul { display: flex; gap: 8px; overflow-x: auto; border-left: 0; padding: 4px; margin: -4px; scroll-snap-type: x proximity; scrollbar-width: none; }
   .rail ul::-webkit-scrollbar { display: none; }
@@ -316,6 +317,7 @@ footer p { margin: 0; max-width: 52rem; }
   .extra-input.is-shake { animation: none; }
   .extra { transition: none; }
   .rail ul::before, .budget-fill { transition: none; }
+  .toast::after { animation: none; display: none; }
   .prompt .p.changed { animation-duration: .5s; }
   @keyframes toast-in { from { opacity: 0; } }
   @keyframes toast-out { to { opacity: 0; } }
