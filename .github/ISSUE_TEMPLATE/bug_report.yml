@@ -9,7 +9,7 @@ body:
       options:
         - Текст промпта (src/ или prompts/)
         - Страница параметров (GitHub Pages)
-        - Сборка и проверки (build.py, parity.mjs, smoke.mjs)
+        - Сборка, проверки и CI (build.py, parity.mjs, smoke.mjs, ci.yml)
         - Документация (README, план)
     validations:
       required: true
