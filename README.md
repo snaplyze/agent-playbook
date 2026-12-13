@@ -6,6 +6,7 @@
 <p align="center">
   <a href="https://snaplyze.github.io/agent-playbook/"><img alt="Открыть страницу параметров" src="https://img.shields.io/badge/GitHub%20Pages-Открыть%20страницу-1D4ED8?style=flat-square"></a>
   <a href="https://github.com/snaplyze/agent-playbook/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/snaplyze/agent-playbook/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/snaplyze/agent-playbook/releases"><img alt="Релизы" src="https://img.shields.io/github/v/release/snaplyze/agent-playbook?display_name=tag&label=Release&color=0F6A56&style=flat-square"></a>
   <a href="LICENSE"><img alt="Лицензия Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-0F6A56?style=flat-square"></a>
 </p>
 
@@ -122,6 +123,7 @@ runs-on: >-
 | [`src/scenarios.toml`](src/scenarios.toml) | Названия, описания, параметры и строки вариантов (единственный источник) |
 | [`prompts/`](prompts/) | Собранные промпты со значениями по умолчанию (генерируются сборкой) |
 | [`scripts/build.py`](scripts/build.py) | Сборка промптов, таблиц `README.md` и страницы; схема, длина, ссылки, номера, CSP |
+| [`scripts/release.py`](scripts/release.py) | Проверка заголовков PR (Conventional Commits), расчёт SemVer, заметки релиза и сборка архива с `SHA256SUMS` |
 | [`scripts/page/`](scripts/page/) | Разметка, стили и скрипты страницы (`index.html` без внешних запросов) |
 | [`scripts/parity.mjs`](scripts/parity.mjs) | Сверка логики страницы с `build.py` и проверка политики CSP (CI) |
 | [`scripts/smoke.mjs`](scripts/smoke.mjs) | Сквозной smoke-тест страницы в headless Chrome (CI) |
@@ -142,7 +144,9 @@ node scripts/parity.mjs <tmp>/site/index.html <tmp>/cases.json
 node scripts/smoke.mjs <tmp>/site/index.html <tmp>/cases.json
 ```
 
-CI запускает проверку на каждый PR и push в `main`, сверяя страницу с `build.py` (`scripts/parity.mjs`) на всех вариантах и сочетаниях параметров (где их не больше 100), и прогоняет `scripts/smoke.mjs` в headless Chrome (клики, ввод, копирование и запасной путь, скачивание, блокировка пустых полей, предел длины, сброс, отсутствие внешних запросов и нарушений CSP). После слияния в `main` задание `deploy` публикует проверенную страницу на GitHub Pages.
+CI запускает проверку на каждый PR и push в `main`, проверяя заголовок PR по Conventional Commits, сверяя страницу с `build.py` (`scripts/parity.mjs`) на всех вариантах и сочетаниях параметров (где их не больше 100), и прогоняет `scripts/smoke.mjs` в headless Chrome (клики, ввод, копирование и запасной путь, скачивание, блокировка пустых полей, предел длины, сброс, отсутствие внешних запросов и нарушений CSP). После слияния в `main` задание `deploy` публикует проверенную страницу на GitHub Pages.
+
+Релизы публикуются в [GitHub Releases](https://github.com/snaplyze/agent-playbook/releases) с SemVer-тегами `vMAJOR.MINOR.PATCH` без `CHANGELOG.md` в репозитории: каждый `push` в `main` обновляет черновик релиза с заметками и детерминированным архивом `agent-playbook-prompts-vX.Y.Z.tar.gz` + `SHA256SUMS`, а публикация запускается автоматически по метке `release` на PR, при закрытии вехи или вручную через `workflow_dispatch`. Целостность опубликованного релиза проверяется через `sha256sum -c SHA256SUMS` и `gh release verify` (GitHub Immutable Releases).
 
 ## Участие и лицензия
 

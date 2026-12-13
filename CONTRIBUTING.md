@@ -35,4 +35,9 @@ node scripts/parity.mjs <tmp>/site/index.html <tmp>/cases.json
 node scripts/smoke.mjs <tmp>/site/index.html <tmp>/cases.json
 ```
 
+## Заголовки PR и релизы
+
+- Заголовок PR должен соответствовать **Conventional Commits**: `<type>(<scope>): <описание>` или `<type>: <описание>`, где `type` — один из `feat`, `fix`, `perf`, `docs`, `test`, `ci`, `build`, `refactor`, `chore`, `revert` (ломающее изменение — `!` после типа/скоупа или строка `BREAKING CHANGE:` в теле коммита). Проверка запускается автоматически в `check`, локально: `python3 scripts/release.py check-title -- "<заголовок>"`.
+- Каждый `push` в `main` автоматически обновляет живой Draft Release в GitHub Releases. Чтобы автоматически опубликовать релиз после слияния завершающего PR этапа или заметной фичи, добавьте метку `release` (или закройте веху трекера).
+
 Подробные правила сопровождения — в [AGENTS.md](AGENTS.md).

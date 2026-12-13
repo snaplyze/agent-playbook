@@ -1,0 +1,169 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  milestone:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "draft — обновить черновик; publish — опубликовать релиз"
+        type: choice
+        required: true
+        default: publish
+        options:
+          - publish
+          - draft
+      version:
+        description: "Явная версия vX.Y.Z (пусто — автоматический расчёт по SemVer)"
+        type: string
+        required: false
+        default: ""
+      highlights:
+        description: "Краткий раздел «Главное» вверху заметок релиза (опционально)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: read
+
+# Релизы выполняются строго последовательно: новый запуск не прерывает загрузку артефактов в черновик.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Релиз собирается только с доверенной ветки main; ручной запуск и закрытие вехи — только владельцем.
+    # Операция GitHub Releases API не требует возможностей self-hosted раннера (как и deploy GitHub Pages).
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'milestone' && github.actor == github.repository_owner) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify build and release tooling
+        run: python3 scripts/build.py --check
+
+      - name: Draft-First release (Immutable Releases compatible)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_HIGHLIGHTS: ${{ inputs.highlights }}
+          MILESTONE_TITLE: ${{ github.event.milestone.title }}
+        run: |
+          set -euo pipefail
+
+          work="$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+
+          # 1. Определяем режим: publish (метка release на PR / закрытие вехи / ручной publish) или draft.
+          mode="draft"
+          if [ "$EVENT_NAME" = "push" ]; then
+            has_release_label="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+              --jq '[.[].labels[].name] | any(. == "release")')"
+            if [ "$has_release_label" = "true" ]; then
+              mode="publish"
+            fi
+          elif [ "$EVENT_NAME" = "milestone" ]; then
+            mode="publish"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            mode="${INPUT_ACTION:-publish}"
+          fi
+
+          # 2. Рассчитываем версию и формируем заметки релиза из истории коммитов.
+          python3 scripts/release.py plan \
+            --version="$INPUT_VERSION" \
+            --highlights="$INPUT_HIGHLIGHTS" \
+            --milestone="$MILESTONE_TITLE" \
+            --json > "$work/plan.json"
+
+          has_changes="$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1], encoding="utf-8"))["has_changes"] else "false")' "$work/plan.json")"
+          version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "$work/plan.json")"
+          prev_tag="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["prev_tag"])' "$work/plan.json")"
+          commit_count="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["commit_count"])' "$work/plan.json")"
+
+          if [ "$has_changes" != "true" ]; then
+            {
+              echo "### Релиз пропущен"
+              echo ""
+              echo "Нет новых коммитов после \`${prev_tag:-начала истории}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # 3. Собираем детерминированный архив промптов и SHA256SUMS.
+          python3 scripts/release.py package --version="$version" --out="$work/dist"
+          archive_name="agent-playbook-prompts-${version}.tar.gz"
+
+          # 4. Формируем JSON черновика, привязанного к точному проверенному коммиту HEAD.
+          target_sha="$(git rev-parse HEAD)"
+          python3 - "$work/plan.json" "$target_sha" "$work/draft.json" <<'PY'
+          import json, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          payload = {
+              "tag_name": plan["version"],
+              "target_commitish": sys.argv[2],
+              "name": plan["version"],
+              "body": plan["notes"],
+              "draft": True,
+              "prerelease": False,
+          }
+          with open(sys.argv[3], "w", encoding="utf-8") as fh:
+              json.dump(payload, fh, ensure_ascii=False)
+          PY
+
+          # 5. Создаём или обновляем живой Draft Release (старые ассеты удаляем до загрузки новых).
+          draft_id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            --jq '[.[] | select(.draft == true)][0].id // empty')"
+          if [ -n "$draft_id" ]; then
+            while IFS= read -r aid; do
+              [ -n "$aid" ] || continue
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid" --silent
+            done < <(gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id/assets" --jq '.[].id')
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" --input "$work/draft.json" --silent
+          else
+            draft_id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" --input "$work/draft.json" --jq '.id')"
+          fi
+
+          # 6. Загружаем артефакты строго в черновик (обязательно для GitHub Immutable Releases).
+          gh api -X POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$draft_id/assets?name=$archive_name" \
+            -H "Content-Type: application/gzip" \
+            --input "$work/dist/$archive_name" --silent
+          gh api -X POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$draft_id/assets?name=SHA256SUMS" \
+            -H "Content-Type: text/plain; charset=utf-8" \
+            --input "$work/dist/SHA256SUMS" --silent
+
+          # 7. Публикуем атомарно (создаётся тег, фиксируется Immutable Release и подписывается аттестация).
+          if [ "$mode" = "publish" ]; then
+            url="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+              -F draft=false \
+              -f make_latest=true \
+              --jq '.html_url')"
+            status_label="Опубликован релиз"
+          else
+            url="$(gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" --jq '.html_url')"
+            status_label="Обновлён черновик релиза"
+          fi
+
+          {
+            echo "### ${status_label} \`${version}\`"
+            echo ""
+            echo "- Событие: \`${EVENT_NAME}\` (режим \`${mode}\`)"
+            echo "- Предыдущий тег: \`${prev_tag:-нет}\`"
+            echo "- Коммитов в релизе: ${commit_count}"
+            echo "- Коммит: \`${target_sha}\`"
+            echo "- Артефакты: \`${archive_name}\`, \`SHA256SUMS\`"
+            echo "- Ссылка: ${url}"
+          } >> "$GITHUB_STEP_SUMMARY"

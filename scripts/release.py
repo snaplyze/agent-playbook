@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Инструмент релизов agent-playbook: проверка заголовков PR (Conventional Commits),
+расчёт следующей SemVer-версии, генерация русских заметок релиза и детерминированная упаковка
+артефактов (prompts-*.tar.gz + SHA256SUMS) без CHANGELOG.md в репозитории.
+
+  python3 scripts/release.py check-title "<заголовок PR>"
+  python3 scripts/release.py plan [--version vX.Y.Z] [--highlights "..."] [--milestone "..."] [--json]
+  python3 scripts/release.py package --version vX.Y.Z --out <dir>
+  python3 scripts/release.py --self-test
+"""
+import sys
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+if sys.version_info < (3, 11):
+    sys.exit(f"release: нужен Python 3.11 или новее, запущен {sys.version.split()[0]}")
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import re
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPTS = ROOT / "prompts"
+REPO = "snaplyze/agent-playbook"
+PAGES_URL = "https://snaplyze.github.io/agent-playbook/"
+
+ALLOWED_TYPES = ("feat", "fix", "perf", "docs", "test", "ci", "build", "refactor", "chore", "revert")
+CONVENTIONAL = re.compile(
+    rf"^(?P<type>{'|'.join(ALLOWED_TYPES)})"
+    r"(?:\((?P<scope>[a-z0-9][a-z0-9._/-]*(?:,[a-z0-9][a-z0-9._/-]*)*)\))?"
+    r"(?P<bang>!)?"
+    r":\s+(?P<desc>\S.*)$"
+)
+REVERT_TITLE = re.compile(r'^Revert\s+"(.+)"$')
+MERGE_PR = re.compile(r"^Merge pull request #(\d+) from ")
+PR_SUFFIX = re.compile(r"\s*\(#(\d+)\)\s*$")
+SEMVER = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:\s*\S", re.M)
+
+PROMPT_SCOPES = {"prompts", "prompt", "rules", "audit", "plan", "execute", "publish", "setup", "ci-speedup"}
+PAGE_SCOPES = {"page", "ui", "ux", "a11y", "assets"}
+INFRA_TYPES = {"docs", "test", "ci", "build", "chore"}
+
+
+def fail(message):
+    sys.exit(f"release: {message}")
+
+
+def parse_semver(tag):
+    match = SEMVER.fullmatch(tag)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def validate_title(title):
+    """Проверяет заголовок PR на формат Conventional Commits. Возвращает None при успехе или текст ошибки."""
+    if not isinstance(title, str) or not title.strip():
+        return "пустой заголовок PR"
+    if "\n" in title or "\r" in title:
+        return "заголовок PR должен быть в одну строку"
+    cleaned = title.strip()
+    revert = REVERT_TITLE.fullmatch(cleaned)
+    if revert:
+        return None if CONVENTIONAL.fullmatch(revert.group(1).strip()) else (
+            f"заголовок Revert должен ссылаться на Conventional Commit: {cleaned!r}"
+        )
+    if not CONVENTIONAL.fullmatch(cleaned):
+        allowed = ", ".join(ALLOWED_TYPES)
+        return (
+            f"заголовок PR не соответствует Conventional Commits: {cleaned!r}\n"
+            f"Ожидается: <type>(<scope>): <описание> (или <type>: <описание>), "
+            f"где type ∈ {{{allowed}}}, например: feat(page): ..., fix(build): ..., ci(deps): ..."
+        )
+    return None
+
+
+def git(*args):
+    proc = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        fail(f"git {' '.join(args)}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
+    return proc.stdout
+
+
+def latest_tag(ref="HEAD"):
+    out = git("tag", "--merged", ref, "--list", "v*.*.*", "--sort=-v:refname")
+    for line in out.splitlines():
+        tag = line.strip()
+        if parse_semver(tag):
+            return tag
+    return None
+
+
+def tag_exists(tag):
+    proc = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=ROOT, capture_output=True, text=True)
+    return proc.returncode == 0
+
+
+def parse_commit(sha, subject, body, files):
+    """Разбирает один first-parent коммит (squash или merge PR) в структурированную запись."""
+    pr_number = None
+    headline = subject.strip()
+    merge_match = MERGE_PR.match(headline)
+    if merge_match:
+        pr_number = int(merge_match.group(1))
+        body_lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        if body_lines:
+            headline = body_lines[0]
+    else:
+        pr_match = PR_SUFFIX.search(headline)
+        if pr_match:
+            pr_number = int(pr_match.group(1))
+            headline = headline[:pr_match.start()].strip()
+
+    breaking = bool(BREAKING_FOOTER.search(body))
+    ctype, scopes, desc = "other", [], headline
+    revert = REVERT_TITLE.fullmatch(headline)
+    if revert:
+        ctype, desc = "revert", f"Откат: {revert.group(1)}"
+    else:
+        match = CONVENTIONAL.fullmatch(headline)
+        if match:
+            ctype = match.group("type")
+            scopes = [s.strip() for s in (match.group("scope") or "").split(",") if s.strip()]
+            desc = match.group("desc").strip()
+            if match.group("bang"):
+                breaking = True
+
+    return {
+        "sha": sha[:7],
+        "type": ctype,
+        "scopes": scopes,
+        "breaking": breaking,
+        "desc": desc,
+        "pr": pr_number,
+        "files": files,
+    }
+
+
+def collect_commits(prev_tag, ref="HEAD"):
+    rev_range = f"{prev_tag}..{ref}" if prev_tag else ref
+    # Разделители \x1e (запись) и \x1f (поля): устойчивы к переносам строк и кавычкам в теле коммитов.
+    raw = git("log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%s%x1f%b%x1f", rev_range)
+    commits = []
+    for chunk in raw.split("\x1e"):
+        if not chunk.strip():
+            continue
+        parts = chunk.split("\x1f")
+        if len(parts) < 4:
+            continue
+        sha, subject, body, files_raw = parts[0].strip(), parts[1], parts[2], parts[3]
+        files = [ln.strip() for ln in files_raw.splitlines() if ln.strip()]
+        commits.append(parse_commit(sha, subject, body, files))
+    return commits
+
+
+def next_version(prev_tag, commits, explicit=None):
+    if explicit:
+        if not parse_semver(explicit):
+            fail(f"некорректная версия {explicit!r}: ожидается формат vMAJOR.MINOR.PATCH (например v1.0.0)")
+        return explicit
+    if not prev_tag:
+        return "v1.0.0"
+    major, minor, patch = parse_semver(prev_tag)
+    if not commits:
+        return prev_tag
+    if any(c["breaking"] for c in commits):
+        return f"v{major + 1}.0.0"
+    if any(c["type"] == "feat" for c in commits):
+        return f"v{major}.{minor + 1}.0"
+    return f"v{major}.{minor}.{patch + 1}"
+
+
+def categorize(commit):
+    """Распределяет коммит по категории ценности для читателя релиза."""
+    if commit["breaking"]:
+        return "breaking"
+    ctype = commit["type"]
+    scopes = set(commit["scopes"])
+    files = commit["files"]
+    is_prompt = bool(scopes & PROMPT_SCOPES) or any(f.startswith(("src/", "prompts/")) for f in files)
+    is_page = bool(scopes & PAGE_SCOPES) or any(f.startswith(("scripts/page/", "docs/assets/")) for f in files)
+    if ctype == "fix":
+        return "fixes"
+    if ctype in INFRA_TYPES:
+        return "infra"
+    if is_prompt:
+        return "prompts"
+    if is_page:
+        return "page"
+    if ctype == "feat":
+        return "features"
+    if ctype in ("perf", "refactor", "revert"):
+        return "fixes"
+    return "infra"
+
+
+def format_entry(commit):
+    prefix = f"**{', '.join(commit['scopes'])}:** " if commit["scopes"] else ""
+    ref = f" (#{commit['pr']})" if commit["pr"] else f" (`{commit['sha']}`)"
+    return f"- {prefix}{commit['desc']}{ref}"
+
+
+def render_notes(version, prev_tag, commits, highlights="", milestone=""):
+    """Формирует структурированные русские заметки релиза для GitHub Releases."""
+    sections = []
+    if highlights.strip():
+        sections.append("### Главное\n\n" + highlights.strip())
+    elif milestone.strip():
+        sections.append(f"### Главное\n\nРелиз по итогам этапа **{milestone.strip()}**.")
+
+    buckets = {"breaking": [], "prompts": [], "page": [], "features": [], "fixes": [], "infra": []}
+    for commit in commits:
+        buckets[categorize(commit)].append(format_entry(commit))
+
+    titles = (
+        ("breaking", "Критические изменения"),
+        ("prompts", "Промпты и правила"),
+        ("page", "Страница и интерфейс"),
+        ("features", "Новые возможности"),
+        ("fixes", "Исправления и улучшения"),
+    )
+    if prev_tag is None and highlights.strip():
+        # Первый релиз с явным блоком «Главное»: длинную стартовую историю сворачиваем.
+        all_items = [format_entry(c) for c in commits]
+        if all_items:
+            sections.append(
+                f"<details>\n<summary>История изменений до {version} ({len(all_items)})</summary>\n\n"
+                + "\n".join(all_items)
+                + "\n</details>"
+            )
+    else:
+        for key, title in titles:
+            if buckets[key]:
+                sections.append(f"### {title}\n\n" + "\n".join(buckets[key]))
+        if buckets["infra"]:
+            sections.append(
+                f"<details>\n<summary>Инфраструктура, сборка, тесты и документация ({len(buckets['infra'])})</summary>\n\n"
+                + "\n".join(buckets["infra"])
+                + "\n</details>"
+            )
+
+    archive_name = f"agent-playbook-prompts-{version}.tar.gz"
+    footer_lines = [
+        f"**Страница параметров:** {PAGES_URL}",
+        f"**Проверка артефакта:** `sha256sum -c SHA256SUMS` (`{archive_name}`) и `gh release verify {version}`",
+    ]
+    if prev_tag:
+        footer_lines.append(f"**Полный список изменений:** https://github.com/{REPO}/compare/{prev_tag}...{version}")
+    else:
+        footer_lines.append(f"**Список коммитов:** https://github.com/{REPO}/commits/{version}")
+    sections.append("\n".join(footer_lines))
+    return "\n\n".join(sections) + "\n"
+
+
+def build_package(version, out_dir):
+    """Собирает детерминированный tar.gz с prompts/*.md, README.md, LICENSE и файл SHA256SUMS."""
+    if not parse_semver(version):
+        fail(f"некорректная версия {version!r}: ожидается vMAJOR.MINOR.PATCH")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    prefix = f"agent-playbook-prompts-{version}"
+    archive_path = out / f"{prefix}.tar.gz"
+    files = sorted(PROMPTS.glob("*.md")) + [ROOT / "README.md", ROOT / "LICENSE"]
+    missing = [p for p in files if not p.is_file()]
+    if missing:
+        fail(f"нет файлов для упаковки: {', '.join(str(p.relative_to(ROOT)) for p in missing)}")
+
+    with archive_path.open("wb") as raw_file:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_file, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                for path in files:
+                    rel = path.relative_to(ROOT).as_posix()
+                    data = path.read_bytes()
+                    info = tarfile.TarInfo(name=f"{prefix}/{rel}")
+                    info.size = len(data)
+                    info.mtime = 0
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mode = 0o644
+                    tar.addfile(info, io.BytesIO(data))
+
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    sums_path = out / "SHA256SUMS"
+    sums_path.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8", newline="\n")
+    return archive_path, sums_path, digest
+
+
+def self_test():
+    """Самопроверка логики заголовков, SemVer, категоризации, заметок и воспроизводимости упаковки."""
+    errors = []
+    good_titles = (
+        "feat(page): добавить URL-параметры",
+        "fix(build,ci): поправить проверку CSP",
+        "feat!: сменить формат параметров",
+        "ci(deps): bump actions/checkout from 7.0.1 to 7.0.2",
+        "docs: обновить README",
+        'Revert "feat(page): добавить URL-параметры"',
+    )
+    bad_titles = (
+        "",
+        "update readme",
+        "Feature: add thing",
+        "feat(Page): uppercase scope",
+        "feat: строка 1\nстрока 2",
+        'Revert "плохой заголовок"',
+    )
+    for t in good_titles:
+        err = validate_title(t)
+        if err:
+            errors.append(f"check-title отклонил валидный {t!r}: {err}")
+    for t in bad_titles:
+        if validate_title(t) is None:
+            errors.append(f"check-title пропустил невалидный {t!r}")
+
+    c_fix = parse_commit("1111111", "fix(page): починить фокус (#10)", "", ["scripts/page/app.js"])
+    c_feat = parse_commit("2222222", "feat(prompts): новый параметр (#11)", "", ["src/scenarios.toml"])
+    c_break = parse_commit("3333333", "feat(prompts)!: новый формат (#12)", "", ["src/rules.md"])
+    c_footer_break = parse_commit("5555555", "feat(page): смена URL (#14)", "Описание\n\nBREAKING CHANGE: новый формат хэша", ["scripts/page/app.js"])
+    c_merge = parse_commit("4444444", "Merge pull request #13 from snaplyze/fix/ci", "ci(deps): обновить action\n", [".github/workflows/ci.yml"])
+
+    if next_version(None, [c_fix]) != "v1.0.0":
+        errors.append("первый релиз без тега должен быть v1.0.0")
+    if next_version("v1.0.0", [c_fix]) != "v1.0.1":
+        errors.append("fix должен поднимать patch до v1.0.1")
+    if next_version("v1.0.0", [c_fix, c_feat]) != "v1.1.0":
+        errors.append("feat должен поднимать minor до v1.1.0")
+    if next_version("v1.2.3", [c_feat, c_break]) != "v2.0.0":
+        errors.append("breaking должен поднимать major до v2.0.0")
+    if next_version("v1.2.3", [c_footer_break]) != "v2.0.0":
+        errors.append("BREAKING CHANGE в теле коммита должен поднимать major до v2.0.0")
+    if next_version("v1.0.0", []) != "v1.0.0":
+        errors.append("пустой список коммитов не должен менять версию")
+    if c_merge["pr"] != 13 or c_merge["type"] != "ci" or categorize(c_merge) != "infra":
+        errors.append(f"неверный разбор merge PR: {c_merge}")
+    if categorize(c_feat) != "prompts" or categorize(c_fix) != "fixes" or categorize(c_break) != "breaking":
+        errors.append("неверная категоризация коммитов")
+
+    notes = render_notes("v1.1.0", "v1.0.0", [c_feat, c_fix, c_merge])
+    for needle in ("### Промпты и правила", "### Исправления и улучшения", "<details>", "compare/v1.0.0...v1.1.0", "SHA256SUMS"):
+        if needle not in notes:
+            errors.append(f"в заметках релиза нет {needle!r}")
+    initial_notes = render_notes("v1.0.0", None, [c_feat, c_fix], highlights="- Первый стабильный релиз.")
+    for needle in ("### Главное", "История изменений до v1.0.0 (2)", "commits/v1.0.0"):
+        if needle not in initial_notes:
+            errors.append(f"в стартовых заметках релиза нет {needle!r}")
+
+    # Детерминированность упаковки tar.gz: два прогона дают одинаковый SHA-256.
+    with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+        a1, s1, h1 = build_package("v1.0.0", d1)
+        _, _, h2 = build_package("v1.0.0", d2)
+        if h1 != h2:
+            errors.append(f"упаковка недетерминирована: {h1} != {h2}")
+        if s1.read_text(encoding="utf-8") != f"{h1}  {a1.name}\n":
+            errors.append("неверный формат SHA256SUMS")
+        with tarfile.open(a1, "r:gz") as tar:
+            names = tar.getnames()
+            if not any(n.endswith("prompts/00-setup.md") for n in names) or "agent-playbook-prompts-v1.0.0/LICENSE" not in names:
+                errors.append(f"неполный состав архива: {names}")
+
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--self-test", action="store_true", help="прогнать встроенные самотесты")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_title = sub.add_parser("check-title", help="проверить заголовок PR на Conventional Commits")
+    p_title.add_argument("title", help="заголовок PR")
+
+    p_plan = sub.add_parser("plan", help="рассчитать следующую версию и заметки релиза")
+    p_plan.add_argument("--version", default="", help="явная версия vX.Y.Z")
+    p_plan.add_argument("--highlights", default="", help="текст раздела «Главное»")
+    p_plan.add_argument("--milestone", default="", help="название закрытой вехи")
+    p_plan.add_argument("--ref", default="HEAD", help="git ref (по умолчанию HEAD)")
+    p_plan.add_argument("--json", action="store_true", help="вывести результат в JSON")
+
+    p_pkg = sub.add_parser("package", help="собрать архив prompts + SHA256SUMS")
+    p_pkg.add_argument("--version", required=True, help="версия vX.Y.Z")
+    p_pkg.add_argument("--out", required=True, help="выходной каталог")
+
+    args = parser.parse_args()
+    if args.self_test:
+        errors = self_test()
+        if errors:
+            print("\n".join(["ОШИБКИ release.py:", *errors]), file=sys.stderr)
+            sys.exit(1)
+        print("release.py: self-test OK")
+        return
+
+    if args.cmd == "check-title":
+        err = validate_title(args.title)
+        if err:
+            fail(err)
+        print(f"OK: {args.title.strip()}")
+        return
+
+    if args.cmd == "plan":
+        prev = latest_tag(args.ref)
+        commits = collect_commits(prev, args.ref)
+        explicit = args.version.strip() or None
+        version = next_version(prev, commits, explicit=explicit)
+        has_changes = bool(commits)
+        if has_changes and tag_exists(version):
+            fail(f"тег {version} уже существует; укажите более новую версию или оставьте --version пустым")
+        notes = render_notes(version, prev, commits, highlights=args.highlights, milestone=args.milestone) if has_changes else ""
+        result = {
+            "version": version,
+            "prev_tag": prev or "",
+            "commit_count": len(commits),
+            "has_changes": has_changes,
+            "notes": notes,
+        }
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(f"version={version} prev={prev or '-'} commits={len(commits)}\n")
+            print(notes)
+        return
+
+    if args.cmd == "package":
+        archive, sums, digest = build_package(args.version.strip(), args.out)
+        print(f"{archive}: {archive.stat().st_size} байт, sha256={digest}")
+        print(f"{sums}: OK")
+        return
+
+    parser.print_help()
+    sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

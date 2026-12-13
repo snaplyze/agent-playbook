@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       hosted:
@@ -23,6 +24,8 @@ concurrency:
 
 jobs:
   check:
+    # Не гонять CI при правке описания уже закрытого/слитого PR.
+    if: github.event_name != 'pull_request' || github.event.pull_request.state == 'open'
     # The owner's pushes, manual runs (unless hosted=true) and pull requests from this repository
     # run on the self-hosted runner; forks and bots stay on a GitHub-hosted runner. A pull request
     # runs the workflow of its own merge commit, so a fork can change `runs-on`: never approve a
@@ -41,6 +44,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check PR title (Conventional Commits)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 scripts/release.py check-title -- "$PR_TITLE"
       - name: Build and static checks
         run: |
           python3 --version

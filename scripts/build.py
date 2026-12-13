@@ -23,6 +23,7 @@ import functools
 import hashlib
 import html
 from html.parser import HTMLParser
+import importlib.util
 import itertools
 import json
 import math
@@ -802,6 +803,19 @@ def describe(states):
     return "по умолчанию" if states is None else json.dumps(states, ensure_ascii=False)[:200]
 
 
+def check_release(errors):
+    """Самопроверка инструмента релизов scripts/release.py."""
+    path = Path(__file__).with_name("release.py")
+    spec = importlib.util.spec_from_file_location("_release_check", path)
+    if spec is None or spec.loader is None:
+        errors.append("RELEASE: не найден scripts/release.py")
+        return
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for err in mod.self_test():
+        errors.append(f"RELEASE: {err}")
+
+
 def check(scenarios, rules, built, variants, files, readme, current_readme, page=None):
     errors = []
     # Собранное совпадает с файлами в репозитории.
@@ -842,6 +856,7 @@ def check(scenarios, rules, built, variants, files, readme, current_readme, page
     check_reference(errors)
     check_cells(errors)
     check_code(errors)
+    check_release(errors)
     check_links(files, errors)
     check_numbers(scenarios, rules, errors)
     if page is not None:
