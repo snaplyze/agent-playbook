@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      hosted:
+        description: "Run check on GitHub-hosted ubuntu-24.04 instead of self-hosted"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -17,15 +23,15 @@ concurrency:
 
 jobs:
   check:
-    # The owner's pushes, manual runs and pull requests from this repository run on the
-    # self-hosted runner; forks and bots stay on a GitHub-hosted runner. A pull request runs
-    # the workflow of its own merge commit, so a fork can change `runs-on`: never approve a
+    # The owner's pushes, manual runs (unless hosted=true) and pull requests from this repository
+    # run on the self-hosted runner; forks and bots stay on a GitHub-hosted runner. A pull request
+    # runs the workflow of its own merge commit, so a fork can change `runs-on`: never approve a
     # fork's run, or it can reach the self-hosted machine.
     runs-on: >-
       ${{ fromJSON(
       (github.actor == github.repository_owner &&
       (github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.hosted) ||
       (github.event.pull_request.user.login == github.repository_owner &&
       github.event.pull_request.head.repo.full_name == github.repository)))
       && '["self-hosted", "Linux", "X64", "fedora", "project-agent-playbook"]'
@@ -35,52 +41,95 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build and static checks
+        run: |
+          python3 --version
+          python3 scripts/build.py --check --site "$RUNNER_TEMP/site" --parity-cases "$RUNNER_TEMP/cases.json"
       - name: Tools for self-hosted
         # The runner has Python, but not Node and Chrome. Both are pinned, checked by SHA-256
-        # and unpacked into this job's temp directory; only the archives stay in the user's
-        # cache outside the workspace. A GitHub-hosted runner already has them.
+        # before caching/unpacking and extracted in parallel into this job's temp directory;
+        # only verified archives stay in the user's cache outside the workspace.
         if: runner.environment == 'self-hosted'
         env:
-          NODE_VERSION: "v24.21.0"
-          NODE_SHA256: "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6"
-          CHROME_VERSION: "155.0.8059.12"
-          CHROME_SHA256: "aeb9283943ef1f21864ea42ad1201b89f5bcf6a84c3e3d0d641529d251914bed"
+          NODE_VERSION: "v24.24.0"
+          NODE_SHA256: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
+          CHROME_VERSION: "159.0.8154.59"
+          CHROME_SHA256: "175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693"
         run: |
           set -euo pipefail
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/agent-playbook-ci"
           mkdir -p "$cache"
-          fetch() {
-            local url=$1 archive=$2 expected=$3 cached fresh work
+          node_file="node-$NODE_VERSION-linux-x64.tar.xz"
+          chrome_file="chrome-headless-shell-$CHROME_VERSION-linux64.zip"
+
+          fetch_verified() {
+            local url=$1 archive=$2 expected=$3 out=$4 cached actual
             cached="$cache/$archive"
-            if [ ! -f "$cached" ] || [ "$(sha256sum "$cached" | cut -d' ' -f1)" != "$expected" ]; then
-              fresh="$(mktemp "$cache/$archive.XXXXXX")"
-              if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-                --output "$fresh" "$url"; then
-                rm -f "$fresh"
-                return 1
+            if [ -f "$cached" ]; then
+              cp "$cached" "$out"
+              actual="$(sha256sum "$out" | cut -d' ' -f1)"
+              if [ "$actual" = "$expected" ]; then
+                return 0
               fi
-              mv "$fresh" "$cached"
+              rm -f "$out"
             fi
-            work="$(mktemp -d "$RUNNER_TEMP/fetch.XXXXXX")"
-            cp "$cached" "$work/$archive"
-            if [ "$(sha256sum "$work/$archive" | cut -d' ' -f1)" != "$expected" ]; then
-              echo "$archive does not match its SHA-256" >&2
+            fresh="$(mktemp "$cache/$archive.XXXXXX")"
+            curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+              --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 \
+              --output "$fresh" "$url"
+            actual="$(sha256sum "$fresh" | cut -d' ' -f1)"
+            if [ "$actual" != "$expected" ]; then
+              echo "$archive SHA-256 mismatch: expected=$expected actual=$actual" >&2
               return 1
             fi
-            printf '%s\n' "$work/$archive"
+            cp "$fresh" "$out"
+            mv -f "$fresh" "$cached"
+            fresh=""
           }
-          node_archive="$(fetch "https://nodejs.org/dist/$NODE_VERSION/node-$NODE_VERSION-linux-x64.tar.xz" "node-$NODE_VERSION-linux-x64.tar.xz" "$NODE_SHA256")"
-          mkdir -p "$RUNNER_TEMP/node"
-          tar -xJf "$node_archive" -C "$RUNNER_TEMP/node" --strip-components=1
+
+          prepare_node() {
+            local work fresh=""
+            work="$(mktemp -d "$RUNNER_TEMP/node-fetch.XXXXXX")"
+            trap 'rm -rf "$work" ${fresh:+"$fresh"}' EXIT
+            fetch_verified "https://nodejs.org/dist/$NODE_VERSION/$node_file" "$node_file" "$NODE_SHA256" "$work/$node_file"
+            mkdir -p "$RUNNER_TEMP/node"
+            tar -xJf "$work/$node_file" -C "$RUNNER_TEMP/node" --strip-components=1
+          }
+
+          prepare_chrome() {
+            local work fresh=""
+            work="$(mktemp -d "$RUNNER_TEMP/chrome-fetch.XXXXXX")"
+            trap 'rm -rf "$work" ${fresh:+"$fresh"}' EXIT
+            fetch_verified "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-headless-shell-linux64.zip" "$chrome_file" "$CHROME_SHA256" "$work/$chrome_file"
+            mkdir -p "$RUNNER_TEMP/chrome"
+            unzip -q "$work/$chrome_file" -d "$RUNNER_TEMP/chrome"
+          }
+
+          prepare_node &
+          pid_node=$!
+          prepare_chrome &
+          pid_chrome=$!
+          rc=0
+          wait "$pid_node" || rc=$?
+          wait "$pid_chrome" || rc=$?
+          [ "$rc" -eq 0 ]
+
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/node/bin/node" --version
-          chrome_archive="$(fetch "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-headless-shell-linux64.zip" "chrome-headless-shell-linux64.zip" "$CHROME_SHA256")"
-          mkdir -p "$RUNNER_TEMP/chrome"
-          unzip -q "$chrome_archive" -d "$RUNNER_TEMP/chrome"
           echo "CHROME_BIN=$RUNNER_TEMP/chrome/chrome-headless-shell-linux64/chrome-headless-shell" >> "$GITHUB_ENV"
-          "$RUNNER_TEMP/chrome/chrome-headless-shell-linux64/chrome-headless-shell" --version
-      - run: python3 --version && node --version
-      - run: python3 scripts/build.py --check --site "$RUNNER_TEMP/site" --parity-cases "$RUNNER_TEMP/cases.json"
+
+          for f in "$cache"/node-*.tar.xz "$cache"/chrome-headless-shell-*.zip; do
+            [ -e "$f" ] || continue
+            base="${f##*/}"
+            if [ "$base" != "$node_file" ] && [ "$base" != "$chrome_file" ]; then
+              rm -f "$f"
+            fi
+          done
+      - name: Runtime versions
+        run: |
+          node --version
+          chrome="${CHROME_BIN:-$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)}"
+          echo "CHROME=${chrome:-not found}"
+          if [ -n "$chrome" ]; then "$chrome" --version; fi
       - run: node scripts/parity.mjs "$RUNNER_TEMP/site/index.html" "$RUNNER_TEMP/cases.json"
       - run: node scripts/smoke.mjs "$RUNNER_TEMP/site/index.html" "$RUNNER_TEMP/cases.json"
       - if: github.ref == 'refs/heads/main'
