@@ -49,7 +49,7 @@
         <rect x="13" y="13" width="32" height="23" rx="6" fill="#172540"/>
         <text x="29" y="29" text-anchor="middle" fill="#BFDBFE" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="700">01</text>
         <text x="13" y="56" fill="#EEF2F7" font-size="14.5" font-weight="700">Аудит</text>
-        <text x="13" y="74" fill="#9AA6BC" font-size="12">12 областей → очередь</text>
+        <text x="13" y="74" fill="#9AA6BC" font-size="12">Все области → очередь</text>
       </g>
 
       <g transform="translate(366, 0)">
