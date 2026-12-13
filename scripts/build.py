@@ -509,8 +509,11 @@ HTML_LINK = re.compile(r"""<(?:img\b[^>]*?(?<![\w-])src|a\b[^>]*?(?<![\w-])href)
 HTML_SRCSET = re.compile(r"""<(?:source|img)\b[^>]*?(?<![\w-])srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
 HTML_ANCHOR = re.compile(r"""<\w+\b[^>]*?(?<![\w-])(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')""", re.I)
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M)
-CROSS_REF = re.compile(r"(?<!\w)(правил(?:о|а|у|ом|е|ам|ами|ах)?|шаг(?:а|у|ом|е|и|ов|ам|ами|ах)?)\s+"
+CROSS_REF = re.compile(r"(?<!\w)(правил(?:о|а|у|ом|е|ам|ами|ах)?|шаг(?:а|у|ом|е|и|ов|ам|ами|ах)?|фаз(?:а|у|ы|е|ой|ам|ами|ах)?)\s+"
                        r"(\d+(?:\s*(?:,|и|или|–|—|-)\s*\d+)*)", re.I)
+PHASE_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+Фаза\s+(\d+)\.", re.M)
+PROSE_RULES = re.compile(r"(?<!\w)защитные\s+правила\s*[—:-]\s*([^\n—]+)", re.I)
+PROSE_STEPS = re.compile(r"(?<!\w)шаги\s+областей\s*:\s*([^\n]+)", re.I)
 
 
 def repo_files():
@@ -649,35 +652,54 @@ def strings(value, path=""):
 
 
 def check_numbers(scenarios, rules, errors):
-    """«Правило N» и «шаг N» ссылаются на существующий пункт: правила — нумерованный список src/rules.md; шаги — списки
-    сценария, к которому относится текст. Общие правила попадают в каждый сценарий, поэтому шаг из них должен быть везде."""
+    """«Правило N», «шаг N», «Фаза N» и прозаические перечни ссылаются на существующие пункты: правила — нумерованный
+    список src/rules.md; шаги и фазы — списки и заголовки «Фаза N.» сценария."""
     rule_numbers = numbered(strip_code(rules))
     steps = {s["file"]: numbered(strip_code(s["source"])) for s in scenarios}
+    phases = {s["file"]: {int(n) for n in PHASE_HEADING.findall(strip_code(s["source"]))} for s in scenarios}
+
+    def expand_ranges(where, snippet, expr):
+        numbers, previous, dash = [], None, False
+        for token in re.findall(r"\d+|[–—-]", expr):  # «4 и 5», «4, 5», «4–6»
+            if token.isdigit():
+                value = int(token)
+                if dash:
+                    if value <= previous:
+                        errors.append(f"{where}: «{snippet}» — неверный диапазон {previous}–{value}")
+                        numbers.append(value)
+                    else:
+                        numbers += range(previous + 1, value + 1)
+                else:
+                    numbers.append(value)
+                previous, dash = value, False
+            else:
+                dash = True
+        return numbers
+
+    def check_kind(where, snippet, kind, numbers, files):
+        label = {"rule": "правила", "step": "шага", "phase": "фазы"}[kind]
+        for number in numbers:
+            if kind == "rule":
+                lacking = [] if number in rule_numbers else ["src/rules.md"]
+            elif kind == "step":
+                lacking = [file for file in files if number not in steps[file]]
+            else:
+                lacking = [file for file in files if number not in phases[file]]
+            if lacking:
+                errors.append(f"{where}: «{snippet}» — нет {label} {number} в {', '.join(lacking)}")
 
     def verify(place, text, files):
         for match in CROSS_REF.finditer(text):
-            is_rule = match.group(1).lower().startswith("правил")
-            numbers, previous, dash = [], None, False
-            for token in re.findall(r"\d+|[–—-]", match.group(2)):  # «4 и 5», «4, 5», «4–6»
-                if token.isdigit():
-                    value = int(token)
-                    if dash:
-                        if value <= previous:
-                            errors.append(f"{place(match)}: «{match.group(0)}» — неверный диапазон {previous}–{value}")
-                            numbers.append(value)
-                        else:
-                            numbers += range(previous + 1, value + 1)
-                    else:
-                        numbers.append(value)
-                    previous, dash = value, False
-                else:
-                    dash = True
-            for number in numbers:
-                lacking = [] if not is_rule or number in rule_numbers else ["src/rules.md"]
-                lacking += [] if is_rule else [file for file in files if number not in steps[file]]
-                if lacking:
-                    errors.append(f"{place(match)}: «{match.group(0)}» — нет {'правила' if is_rule else 'шага'} {number} "
-                                  f"в {', '.join(lacking)}")
+            head = match.group(1).lower()
+            kind = "rule" if head.startswith("правил") else "phase" if head.startswith("фаз") else "step"
+            numbers = expand_ranges(place(match), match.group(0), match.group(2))
+            check_kind(place(match), match.group(0), kind, numbers, files)
+        for pattern, kind in ((PROSE_RULES, "rule"), (PROSE_STEPS, "step")):
+            for match in pattern.finditer(text):
+                snippet = match.group(0)[:80]
+                for chunk in re.findall(r"\d+(?:\s*[–—-]\s*\d+)?", match.group(1)):
+                    numbers = expand_ranges(place(match), snippet, chunk)
+                    check_kind(place(match), snippet, kind, numbers, files)
 
     verify(lambda m: f"src/rules.md:{line_of(rules, m.start())}", strip_code(rules), list(steps))
     for s in scenarios:
@@ -725,6 +747,16 @@ def check_code(errors):
     check_numbers([{"file": "probe.md", "source": "1. Первый\n2. Второй\nСм. шаги 2–0.\n"}], "", rev_errors)
     if not any("неверный диапазон" in e for e in rev_errors):
         errors.append("CODE: перевёрнутый диапазон «шаги 2–0» не пойман")
+    # IDEA-3: прозаические ссылки (Защитные правила — ..., Шаги областей: ...) и «Фаза N».
+    prose_errors = []
+    check_numbers(
+        [{"file": "probe.md", "source": "### Фаза 1. Начало\n1. Первый\n- Шаги областей: 1; 99.\nСм. Фазу 2.\n"}],
+        "Защитные правила — 1 (ок), 99 (нет) — конец.\n1. Правило.\n",
+        prose_errors,
+    )
+    for needle in ("нет правила 99", "нет шага 99", "нет фазы 2"):
+        if not any(needle in e for e in prose_errors):
+            errors.append(f"CODE: прозаическая ссылка/фаза не поймана ({needle}): {prose_errors}")
     # variant_states при >FULL_LIMIT сочетаний включает точный максимум длины (даже если самый длинный не последний).
     big_params = [
         {"key": f"P{i}", "option": [

@@ -132,16 +132,13 @@ jobs:
           if [ -n "$chrome" ]; then "$chrome" --version; fi
       - run: node scripts/parity.mjs "$RUNNER_TEMP/site/index.html" "$RUNNER_TEMP/cases.json"
       - run: node scripts/smoke.mjs "$RUNNER_TEMP/site/index.html" "$RUNNER_TEMP/cases.json"
-      - if: github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: ${{ runner.temp }}/site
 
   deploy:
     if: github.ref == 'refs/heads/main'
     needs: check
     # Только main доходит сюда, поэтому workflow и код доверенные. Деплой — операция GitHub Pages,
-    # ей не нужны возможности self-hosted; официальный пример использует hosted-раннер.
+    # ей не нужны возможности self-hosted; детерминированная сборка index.html здесь убирает лишнюю
+    # загрузку upload-pages-artifact/upload-artifact в Set up job каждого PR.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Один Pages-деплой за раз: новый не отменяет уже начатую публикацию.
@@ -156,5 +153,12 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/build.py --check --site "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
