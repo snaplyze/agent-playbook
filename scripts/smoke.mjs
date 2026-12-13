@@ -78,9 +78,19 @@ for (const event of ["uncaughtException", "unhandledRejection"]) {
 
 // --- Аргументы и файлы ---------------------------------------------------------------------------
 
-const [pageArg, casesPath] = process.argv.slice(2);
-if (!pageArg || !casesPath) die("запуск: node scripts/smoke.mjs <страница index.html или каталог> <cases.json>");
+const rawArgs = process.argv.slice(2);
+const showTimings = rawArgs.includes("--timings");
+const [pageArg, casesPath] = rawArgs.filter((arg) => arg !== "--timings");
+if (!pageArg || !casesPath) die("запуск: node scripts/smoke.mjs [--timings] <страница index.html или каталог> <cases.json>");
 if (typeof WebSocket === "undefined") die(`нужен Node 22 или новее (встроенный WebSocket), запущен ${process.version}`);
+
+const phases = [];
+let phaseAt = started;
+const markPhase = (name) => {
+  const now = Date.now();
+  phases.push([name, now - phaseAt]);
+  phaseAt = now;
+};
 
 function pagePathOf(arg) {
   try {
@@ -590,6 +600,7 @@ const scenarios = data.scenarios;
 const sectionIds = await ev(`[...document.querySelectorAll(".scenario")].map((s) => s.id)`);
 ok(show(sectionIds) === show(scenarios.map((s) => s.id)), "страница", `разделы ${show(sectionIds)} не совпадают со сценариями данных`);
 checkScenarioCoverage(casesPath, loadedCases, scenarios.map((s) => s.id), die);
+markPhase("launch");
 
 const normal = (state) => state.picked ? { picked: [...state.picked].sort() } : { index: state.index, input: state.input || "" };
 const defaultStates = (scenario) => scenario.defaults.map(normal);
@@ -783,6 +794,7 @@ for (const scenario of scenarios) {
   }
 }
 ok(driven > 0, "случаи", "не воспроизведено ни одного случая из cases.json");
+markPhase("scenarios");
 
 // --- Поведенческие проверки UI (TEST-15, регрессии UI-1..UI-4) -------------------------------------------------
 
@@ -830,6 +842,19 @@ try {
     ok(caseB.count === `0 из ${totalChips}` && caseB.toggle === "Выбрать все" && caseB.pill === "Изменено: 1" && !caseB.resetDisabled, "UI-1 чипы", `неверное состояние после «Снять все»: ${show(caseB)}`);
     await click('#audit [data-action="reset"]');
     ok(await ev(`document.querySelector('#audit .field[data-index="${chipsIdx}"] .field-count').textContent`) === `${totalChips} из ${totalChips}`, "UI чипы", "сброс не восстановил все чипы");
+    // IDEA-1: SVG-спрайт (<symbol>/<use>) и анимация stroke-dashoffset на .chip-box .icon.
+    const spriteCheck = await ev(`(() => {
+      const syms = document.querySelectorAll("svg.sprite symbol").length;
+      const chip = document.querySelector('#audit .field[data-index="${chipsIdx}"] .chip');
+      const icon = chip.querySelector(".chip-box .icon");
+      const useHref = icon?.querySelector("use")?.getAttribute("href");
+      const checkedOffset = parseFloat(getComputedStyle(icon).strokeDashoffset);
+      return { syms, useHref, checkedOffset };
+    })()`);
+    ok(spriteCheck.syms >= 6 && spriteCheck.useHref === "#i-check" && spriteCheck.checkedOffset === 0, "IDEA-1 SVG-спрайт", `неверное состояние спрайта/иконки: ${show(spriteCheck)}`);
+    await click(`#audit .field[data-index="${chipsIdx}"] .chips > .chip:nth-child(1)`);
+    ok(await ev(`parseFloat(getComputedStyle(document.querySelector('#audit .field[data-index="${chipsIdx}"] .chips > .chip:nth-child(1) .chip-box .icon')).strokeDashoffset)`) === 16, "IDEA-1 SVG-спрайт", "снятый чип не вернул stroke-dashoffset: 16");
+    await click('#audit [data-action="reset"]');
   }
 
   // 2. Клавиатурный комбобокс + hover→Escape→reopen (UI-4) + фокус Reset на h3 (UI-2)
@@ -891,6 +916,34 @@ try {
   await waitFor(() => ev(`location.hash === "#no-such-scenario" && document.readyState === "complete" && document.documentElement.classList.contains("js")`), "страница /#no-such-scenario не загрузилась", 20_000);
   ok(await ev(`!document.getElementById(${show(scenarios[0].id)}).hidden`), "UI навигация", "невалидный хэш не открыл первый сценарий");
 
+  // 4b. IDEA-2: передача параметров в URL hash (#setup?p0=...&t0=...), восстановление после перезагрузки и фолбэк при битых параметрах
+  if (setup && audit) {
+    await loadPage("/");
+    await openScenario(setup);
+    const ciInputIdx = setup.params[0].option.findIndex((o) => o.input !== undefined);
+    await applyStates(setup, [{ index: ciInputIdx, input: "share-ci" }, defaultStates(setup)[1], defaultStates(setup)[2]]);
+    const sharedHash = await ev(`location.hash`);
+    const expectedShared = await shownText(setup);
+    ok(sharedHash.startsWith("#setup?") && sharedHash.includes(`p0=${ciInputIdx}`) && sharedHash.includes("t0=share-ci"), "IDEA-2 URL-хэш", `неожиданный хэш: ${show(sharedHash)}`);
+    // Полная перезагрузка по сохранённой ссылке (через about:blank) восстанавливает состояние и текст промпта.
+    await takeViolations();
+    await page("Page.navigate", { url: "about:blank" });
+    await waitFor(() => ev(`location.href === "about:blank"`), "about:blank не открылся");
+    await page("Page.navigate", { url: `${origin}/${sharedHash}` });
+    await waitFor(() => ev(`location.hash === ${show(sharedHash)} && document.readyState === "complete" && document.documentElement.classList.contains("js")`), "shared URL не загрузился", 20_000);
+    sameText(await shownText(setup), expectedShared, "IDEA-2 URL-хэш", "после перезагрузки текст не совпал с сохранённым в URL");
+    await click('#setup [data-action="reset"]');
+    ok(await ev(`location.hash === "#setup"`), "IDEA-2 URL-хэш", `сброс не очистил параметры из хэша: ${show(await ev("location.hash"))}`);
+    // Битые параметры в URL безопасно падают на умолчания без ошибок.
+    await takeViolations();
+    await page("Page.navigate", { url: "about:blank" });
+    await waitFor(() => ev(`location.href === "about:blank"`), "about:blank не открылся");
+    await page("Page.navigate", { url: `${origin}/#audit?p0=999&p1=bogus` });
+    await waitFor(() => ev(`document.readyState === "complete" && document.documentElement.classList.contains("js") && !document.getElementById("audit").hidden`), "битый хэш не открыл audit", 20_000);
+    ok(await ev(`document.querySelector('#audit [data-action="reset"]').disabled`), "IDEA-2 URL-хэш", "битые параметры не откатились на значения по умолчанию");
+    await loadPage("/");
+  }
+
   // 5. Адаптивность: 375×812 (overflow + .listbox-pop.sheet), 320×568 (overflow), 568×320 (статичный .bar)
   try {
     await setViewport(375, 812, true);
@@ -908,6 +961,7 @@ try {
 } catch (error) {
   fault("UI проверки", `тест прерван: ${error.message}`);
 }
+markPhase("ui");
 
 // --- Запасной путь копирования -------------------------------------------------------------------------------
 
@@ -963,6 +1017,7 @@ try {
 } catch (error) {
   fault("запасной путь копирования", `тест прерван: ${error.message}`);
 }
+markPhase("fallback");
 
 // --- Предел длины промпта ---------------------------------------------------------------------------------------
 
@@ -1037,6 +1092,7 @@ try {
 } catch (error) {
   fault("предел длины", `тест прерван: ${error.message}`);
 }
+markPhase("limit");
 await takeViolations();
 
 ok(totalDownloads === scenarios.length * 2 + 1, "скачивания", `выполнено ${totalDownloads} скачиваний, ожидалось ${scenarios.length * 2 + 1}`);
@@ -1044,16 +1100,24 @@ ok(externalRequests.length === 0, "сеть", `внешние запросы с�
 ok(violations.length === 0, "CSP", `нарушения политики страницы:\n    ${violations.join("\n    ")}`);
 ok(pageErrors.length === 0, "консоль", `ошибки на странице:\n    ${pageErrors.join("\n    ")}`);
 
-const seconds = ((Date.now() - started) / 1000).toFixed(1);
+const totalMs = Date.now() - started;
+const seconds = (totalMs / 1000).toFixed(1);
+const printTimings = (stream) => {
+  const sum = phases.reduce((acc, [, ms]) => acc + ms, 0);
+  const parts = phases.map(([name, ms]) => `${name}=${ms}`).join(" ");
+  stream(`smoke: фазы (мс): ${parts} sum=${sum} total=${totalMs}`);
+};
 if (failures.length) {
   console.error(`smoke: ПРОВАЛ, ${failures.length} из ${checks} проверок:`);
   for (const message of failures.slice(0, SHOWN)) console.error(`  ${message}`);
   if (failures.length > SHOWN) console.error(`  ... и еще ${failures.length - SHOWN}`);
+  printTimings(console.error);
   const tail = chromeStderr().trim();
   if (tail) console.error(`smoke: stderr Chrome:\n${tail}`);
   console.error(`smoke: ${seconds} с`);
   finish(1);
 } else {
   console.log(`smoke: страница работает: проверок ${checks}, сценариев ${scenarios.length}, случаев воспроизведено ${driven} из ${cases.length}, скачиваний ${totalDownloads}, ${seconds} с`);
+  if (showTimings || totalMs > 15_000) printTimings(console.log);
   finish(0);
 }

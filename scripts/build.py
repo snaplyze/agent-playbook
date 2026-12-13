@@ -759,11 +759,11 @@ def check_code(errors):
             errors.append(f"CODE: build_csp пропустил {label}")
         except ValueError:
             pass
-    # Якоря страницы: битый #anchor в page.html ловится check_page_anchors().
+    # Якоря страницы: битые #anchor у <a> и <use> в page.html ловятся check_page_anchors().
     page_anchor_errors = []
-    check_page_anchors('<a href="#ok">1</a><a href="#broken">2</a><main id="ok"></main>', page_anchor_errors)
-    if len(page_anchor_errors) != 1 or "#broken" not in page_anchor_errors[0]:
-        errors.append(f"CODE: check_page_anchors не поймал битый якорь: {page_anchor_errors}")
+    check_page_anchors('<a href="#ok">1</a><a href="#broken">2</a><use href="#missing-icon"/><main id="ok"></main>', page_anchor_errors)
+    if len(page_anchor_errors) != 2 or not any("#broken" in e for e in page_anchor_errors) or not any("#missing-icon" in e for e in page_anchor_errors):
+        errors.append(f"CODE: check_page_anchors не поймал битые якоря: {page_anchor_errors}")
 
 
 def describe(states):
@@ -819,17 +819,30 @@ def check(scenarios, rules, built, variants, files, readme, current_readme, page
 
 # --- Страница ----------------------------------------------------------------------------------
 
+# Повторяющиеся иконки вынесены в один SVG-спрайт (<symbol>/<use>): меньше размер HTML и меньше DOM-узлов без потери no-JS.
+SPRITE_SYMBOLS = {
+    "file": '<path d="M4 2.2h5.2L12.5 5.5v8.3a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .5-.8Z"/><path d="M9 2.3V5.8h3.4"/>',
+    "check": '<path d="M3.5 8.6l2.8 2.8 6.2-6.6"/>',
+    "chevron": '<path d="M4 6.5l4 3.5 4-3.5"/>',
+    "copy": '<rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6A1.1 1.1 0 0 0 9.4 2.5H3.6A1.1 1.1 0 0 0 2.5 3.6v5.8a1.1 1.1 0 0 0 1.1 1.1h1.9"/>',
+    "download": '<path d="M8 2.5v8M4.6 7.3L8 10.7l3.4-3.4M3 13.5h10"/>',
+    "reset": '<path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4M3 2.6v2.8h2.8"/>',
+}
+ICON_SPRITE = (
+    '<svg class="sprite" aria-hidden="true">'
+    + "".join(f'<symbol id="i-{name}" viewBox="0 0 16 16">{body}</symbol>' for name, body in SPRITE_SYMBOLS.items())
+    + "</svg>"
+)
 ICON = {
     "brand": '<svg class="icon icon-brand" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4.5" stroke-width="1.8"/>'
              '<path d="M8 8.5h8M8 12h5.5M8 15.5h8" stroke-width="1.8"/><circle cx="16.2" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>',
     "github": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" stroke="none" d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.32.06.44-.14.44-.31v-1.1c-1.8.39-2.18-.77-2.18-.77-.3-.75-.72-.95-.72-.95-.59-.4.04-.39.04-.39.65.05 1 .67 1 .67.58 1 1.52.71 1.9.54.06-.42.23-.71.41-.87-1.44-.16-2.95-.72-2.95-3.2 0-.71.25-1.29.67-1.74-.07-.16-.29-.82.06-1.72 0 0 .55-.18 1.79.66a6.2 6.2 0 0 1 3.26 0c1.24-.84 1.79-.66 1.79-.66.35.9.13 1.56.06 1.72.42.45.67 1.03.67 1.74 0 2.49-1.52 3.04-2.96 3.2.23.2.44.6.44 1.2v1.79c0 .17.12.37.45.31A6.5 6.5 0 0 0 8 1.5Z"/></svg>',
-    "file": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.2h5.2L12.5 5.5v8.3a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .5-.8Z"/><path d="M9 2.3V5.8h3.4"/></svg>',
-    "check": '<svg class="icon icon-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.6l2.8 2.8 6.2-6.6"/></svg>',
-    "chevron": '<svg class="icon icon-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.5l4 3.5 4-3.5"/></svg>',
-    "copy": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/>'
-            '<path d="M10.5 5.5V3.6A1.1 1.1 0 0 0 9.4 2.5H3.6A1.1 1.1 0 0 0 2.5 3.6v5.8a1.1 1.1 0 0 0 1.1 1.1h1.9"/></svg>',
-    "download": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M4.6 7.3L8 10.7l3.4-3.4M3 13.5h10"/></svg>',
-    "reset": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4M3 2.6v2.8h2.8"/></svg>',
+    "file": '<svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>',
+    "check": '<svg class="icon icon-check" aria-hidden="true"><use href="#i-check"/></svg>',
+    "chevron": '<svg class="icon icon-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>',
+    "copy": '<svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>',
+    "download": '<svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>',
+    "reset": '<svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg>',
     "auto": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" stroke="none"/></svg>',
     "sun": '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8"/>'
            '<path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/></svg>',
@@ -1041,7 +1054,7 @@ class _AnchorCollector(HTMLParser):
         for name, value in attrs:
             if name == "id" and value:
                 self.ids.add(value)
-            elif tag == "a" and name == "href" and value and value.startswith("#"):
+            elif tag in ("a", "use") and name == "href" and value and value.startswith("#"):
                 self.hrefs.append(value[1:])
 
 
@@ -1077,8 +1090,9 @@ def render_site(scenarios, built):
         "APP": fill(source["app.js"], {}, "app.js"),
         "RAIL": rail,
         "RANGE": html.escape(num_range),
+        "SPRITE": ICON_SPRITE,
         "SECTIONS": "".join(scenario_section(s, t) for s, t in zip(scenarios, built)),
-        "DATA": json.dumps({"missing": MISSING, "limit": PROMPT_LIMIT, "scenarios": data}, ensure_ascii=False).translate(JSON_ESCAPES),
+        "DATA": json.dumps({"missing": MISSING, "limit": PROMPT_LIMIT, "scenarios": data}, ensure_ascii=False, separators=(",", ":")).translate(JSON_ESCAPES),
         "ICON_BRAND": ICON["brand"], "ICON_GITHUB": ICON["github"],
         "ICON_AUTO": ICON["auto"], "ICON_SUN": ICON["sun"], "ICON_MOON": ICON["moon"],
         "REPO": html.escape(REPO), "BUILT": built_from,

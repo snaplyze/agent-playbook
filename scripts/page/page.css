@@ -54,6 +54,7 @@ a:hover { color: var(--accent); }
 button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
 code { font: 0.86em/1.4 var(--mono); background: var(--well); border: 1px solid var(--rule); border-radius: 5px; padding: 0.06em 0.36em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .icon { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 
 .skip { position: fixed; left: 16px; top: -80px; z-index: 60; padding: 10px 16px; border-radius: var(--r2); background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; box-shadow: var(--shadow-pop); transition: top var(--d2) var(--ease); }
 .skip:focus { top: 14px; }
@@ -316,7 +317,7 @@ footer p { margin: 0; max-width: 52rem; }
   .extra-input { transition: none; }
   .extra-input.is-shake { animation: none; }
   .extra { transition: none; }
-  .rail ul::before, .budget-fill { transition: none; }
+  .rail ul::before, .budget-fill, .chip-box .icon { transition: none; }
   .toast::after { animation: none; display: none; }
   .prompt .p.changed { animation-duration: .5s; }
   @keyframes toast-in { from { opacity: 0; } }

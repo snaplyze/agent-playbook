@@ -226,9 +226,9 @@
     rail.style.setProperty("--ind-h", link.offsetHeight + "px");
     if (stacked.matches) rail.scrollTo({ left: link.offsetLeft - (rail.clientWidth - link.offsetWidth) / 2, behavior: reduced.matches ? "auto" : "smooth" });
   }
-  const ready = new Map();
+  const panels = new Map();
   function show(id, scroll) {
-    ready.get(id)?.();
+    panels.get(id)?.mount();
     sections.forEach((section) => { section.hidden = section.id !== id; });
     links.forEach((link) => link.dataset.id === id ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current"));
     moveIndicator();
@@ -236,8 +236,14 @@
     if (scroll && section.getBoundingClientRect().top < 0) section.scrollIntoView({ block: "start" });
   }
   const sectionIds = new Set(sections.map((s) => s.id));
-  const hashId = () => { const id = location.hash.slice(1); return sectionIds.has(id) ? id : null; };
-  let activeId = hashId() || sections[0].id;
+  function parseHash() {
+    const raw = location.hash.slice(1);
+    const q = raw.indexOf("?");
+    const id = q < 0 ? raw : raw.slice(0, q);
+    return { id: sectionIds.has(id) ? id : null, query: q < 0 ? "" : raw.slice(q + 1) };
+  }
+  const initHash = parseHash();
+  let activeId = initHash.id || sections[0].id;
   function go(id, scroll) {
     if (activeId === id && !document.getElementById(id).hidden) return show(id, scroll);
     activeId = id;
@@ -249,8 +255,9 @@
     if (!sectionIds.has(id)) return;
     link.addEventListener("click", (event) => {
       event.preventDefault();
-      if (location.hash !== "#" + id) {
-        try { history.pushState(null, "", "#" + id); } catch {}
+      const target = panels.get(id)?.getHash() || "#" + id;
+      if (location.hash !== target) {
+        try { history.pushState(null, "", target); } catch {}
       }
       go(id, true);
     });
@@ -264,8 +271,12 @@
     });
   }
   function syncFromHash() {
-    const id = hashId();
-    if (id) { if (id !== activeId) go(id, true); return; }
+    const { id, query } = parseHash();
+    if (id) {
+      panels.get(id)?.applyQuery(query);
+      if (id !== activeId) go(id, true);
+      return;
+    }
     if (!location.hash && activeId !== sections[0].id) go(sections[0].id, true);
   }
   addEventListener("popstate", syncFromHash);
@@ -384,7 +395,50 @@
       }
       if (extra) extra.dataset.open = String(Boolean(input && !input.hidden));
     }
-    function render({ initial = false, pulse = true } = {}) {
+    // Кодирование/декодирование не-default параметров в хэш URL (#<id>?p0=3&t0=...) с безопасным фолбэком на defaults.
+    function encodeQuery(states) {
+      const qs = new URLSearchParams();
+      model.params.forEach((param, i) => {
+        const st = states[i];
+        if (isSameState(param, st, model.defaults[i])) return;
+        if (param.choices) {
+          const idxs = [];
+          param.choices.forEach((c, k) => { if (st.picked.includes(c)) idxs.push(k); });
+          qs.set("p" + i, idxs.join(","));
+        } else {
+          qs.set("p" + i, String(st.index));
+          if (param.option[st.index].input !== undefined && st.input) qs.set("t" + i, st.input);
+        }
+      });
+      const str = qs.toString();
+      return str.length <= 2000 ? str : "";
+    }
+    function decodeQuery(query) {
+      const qs = new URLSearchParams(query);
+      return model.params.map((param, i) => {
+        const def = model.defaults[i];
+        if (!qs.has("p" + i)) return def;
+        const raw = qs.get("p" + i);
+        if (param.choices) {
+          if (raw === "") return { picked: [] };
+          const chosen = new Set();
+          for (const tok of raw.split(",")) {
+            if (!/^\d+$/.test(tok)) return def;
+            const k = Number(tok);
+            if (k >= param.choices.length) return def;
+            chosen.add(param.choices[k]);
+          }
+          return { picked: param.choices.filter((c) => chosen.has(c)) };
+        }
+        if (!/^\d+$/.test(raw)) return def;
+        const idx = Number(raw);
+        if (idx >= param.option.length) return def;
+        const opt = param.option[idx];
+        return { index: idx, input: opt.input !== undefined ? (qs.get("t" + i) ?? "").replace(/[\r\n]+/g, " ") : "" };
+      });
+    }
+    let lastQuery = "";
+    function render({ initial = false, pulse = true, syncUrl = true } = {}) {
       if (!mounted) { mounted = true; initial = true; }
       const states = fields.map((field) => {
         const state = read(field);
@@ -437,6 +491,11 @@
         resetButton.disabled = cleanState;
         resetButton.setAttribute("aria-hidden", String(cleanState));
       }
+      lastQuery = encodeQuery(states);
+      if (syncUrl && activeId === section.id && (lastQuery || parseHash().id === section.id)) {
+        const want = "#" + section.id + (lastQuery ? "?" + lastQuery : "");
+        if (location.hash !== want) { try { history.replaceState(null, "", want); } catch {} }
+      }
     }
     section.addEventListener("input", (event) => {
       const typing = event.target.matches(".extra-input");
@@ -445,7 +504,16 @@
     });
     pre.addEventListener("animationend", (e) => { if (e.animationName === "changed") e.target.classList.remove("changed"); });
     fields.forEach((field) => field.addEventListener("animationend", (e) => { if (e.animationName === "label-pulse") field.classList.remove("is-pulse"); }));
-    ready.set(section.id, () => { if (!mounted) render({ initial: true }); });
+    panels.set(section.id, {
+      mount: () => { if (!mounted) render({ initial: true, syncUrl: false }); },
+      applyQuery: (query) => {
+        touched.clear();
+        const next = query ? decodeQuery(query) : model.defaults;
+        fields.forEach((field, i) => sync(field, next[i]));
+        render({ initial: !mounted, pulse: false, syncUrl: false });
+      },
+      getHash: () => "#" + section.id + (lastQuery ? "?" + lastQuery : ""),
+    });
 
     // Пустое обязательное значение: не отдаём промпт с меткой «не указано», а ведём к полю.
     function blocked() {
@@ -507,7 +575,8 @@
     });
   });
 
+  if (initHash.id && initHash.query) panels.get(initHash.id)?.applyQuery(initHash.query);
   show(activeId, false);
   // Браузер прокрутил к якорю до того, как скрипт спрятал остальные промпты: выравниваем заново.
-  if (hashId()) document.getElementById(activeId).scrollIntoView({ block: "start" });
+  if (initHash.id) document.getElementById(activeId).scrollIntoView({ block: "start" });
 })();
