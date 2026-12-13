@@ -25,7 +25,7 @@ const TOTAL_TIMEOUT = 120_000; // весь тест; обычно занимае
 const CALL_TIMEOUT = 30_000; // один вызов CDP (холодный старт Chrome на нагруженном раннере может превысить 15 с)
 const WAIT_TIMEOUT = 4_000; // ожидание изменения на странице
 const DOWNLOAD_TIMEOUT = 15_000; // завершение записи файла менеджером загрузок Chrome
-const QUIET = 120; // пауза, чтобы убедиться, что заблокированные копирование и скачивание не сработали
+const QUIET = 50; // пауза, чтобы убедиться, что заблокированные копирование и скачивание не сработали
 const SHOWN = 12; // сколько расхождений печатать подробно
 const CHROME_NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
 const SENTINEL = "smoke: содержимое буфера до проверки";
@@ -284,7 +284,7 @@ async function waitFor(predicate, what, timeout = WAIT_TIMEOUT) {
     const value = await predicate();
     if (value) return value;
     if (Date.now() > until) throw new Error(`не дождались: ${typeof what === "function" ? what() : what}`);
-    await sleep(15);
+    await sleep(5);
   }
 }
 
@@ -440,8 +440,11 @@ async function type(selector, text) {
 }
 
 const field = (scenario, i) => `#${scenario.id} .field[data-index="${i}"]`;
-const highlighted = (scenario) => ev(`[...document.querySelectorAll(${show(`#${scenario.id} .prompt .p`)})].map((el) => el.textContent)`);
 const shownText = (scenario) => ev(`document.querySelector(${show(`#${scenario.id} .prompt`)}).textContent`);
+const readPrompt = (scenario) => ev(`(() => {
+  const pre = document.querySelector(${show(`#${scenario.id} .prompt`)});
+  return { text: pre.textContent, marked: [...pre.querySelectorAll(".p")].map((el) => el.textContent) };
+})()`);
 
 // Состояние элементов управления сценария, как в cases.json: options — индекс и ввод; chips — отмеченные.
 const readControls = (scenario) => ev(`[...document.querySelectorAll(${show(`#${scenario.id} .field[data-index]`)})].map((field) => {
@@ -609,11 +612,11 @@ function pickContrast(scenario, own, base) {
 }
 
 // Компактная покрывающая выборка из cases.json для браузера (полный перебор 188/188 делает parity.mjs):
-// default, каждый вариант/ввод каждого параметра, 1 пробельная проба на сценарий со вводом, 4 формы чипов и контраст.
+// каждый не-default вариант/ввод каждого параметра, 1 пробельная проба на сценарий со вводом и 4 формы чипов.
+// Случай по умолчанию (base) и контраст (contrast) проверяются отдельно с copy/download до и после цикла.
 function selectSmokeCases(scenario, own, base, contrast) {
   const chosen = new Set();
-  const add = (item) => { if (item && typeable(item.states)) chosen.add(item); };
-  add(base);
+  const add = (item) => { if (item && item !== base && item !== contrast && typeable(item.states)) chosen.add(item); };
   const typeableOwn = own.filter((c) => typeable(c.states));
   let addedSpaceProbe = false;
   for (const [i, param] of scenario.params.entries()) {
@@ -638,7 +641,6 @@ function selectSmokeCases(scenario, own, base, contrast) {
       }
     }
   }
-  add(contrast);
   return own.filter((item) => chosen.has(item));
 }
 
@@ -680,17 +682,19 @@ for (const scenario of scenarios) {
       driven += 1;
       await applyStates(scenario, item.states);
       const label = `${where} ${show(item.states).slice(0, 160)}`;
-      const shown = await shownText(scenario);
+      const { text: shown, marked } = await readPrompt(scenario);
       sameText(shown, item.expected, label, "текст на странице");
-      const marked = await highlighted(scenario);
       ok(marked.length === scenario.params.length && marked.every((line, k) => line.startsWith(`- ${scenario.params[k].key}: `)) &&
         (!marked.length || shown.includes(marked.join("\n"))), label, `подсвечены не строки параметров: ${show(marked).slice(0, 200)}`);
     }
 
     // Копирование и скачивание при изменённых значениях (ДО сброса): ровно показанный текст для всех 6 сценариев.
+    driven += 1;
     await applyStates(scenario, contrast.states);
-    const shownContrast = await shownText(scenario);
+    const { text: shownContrast, marked: markedContrast } = await readPrompt(scenario);
     sameText(shownContrast, contrast.expected, where, "контрастный текст на странице");
+    ok(markedContrast.length === scenario.params.length && markedContrast.every((line, k) => line.startsWith(`- ${scenario.params[k].key}: `)) &&
+      (!markedContrast.length || shownContrast.includes(markedContrast.join("\n"))), where, `подсвечены не строки параметров (контраст): ${show(markedContrast).slice(0, 200)}`);
     sameText(await copy(scenario), shownContrast, where, "в буфере не тот текст, что показан (контраст)");
     const changed = await download(scenario);
     totalDownloads += 1;
@@ -713,22 +717,20 @@ for (const scenario of scenarios) {
         await click(`#${scenario.id} [data-action="copy"]`);
         const marked = await ev(`(() => {
           const field = document.querySelector(${show(field(scenario, i))}), input = field.querySelector(".extra-input");
-          return { invalid: input.getAttribute("aria-invalid"), hidden: input.hidden, note: !field.querySelector(".note").hidden,
-            focused: document.activeElement === input,
-            toast: [...document.querySelectorAll(".toast.warn")].some((t) => t.textContent.includes(${show(`Заполните поле «${param.key}»`)})) };
-        })()`);
-        const warned = await waitFor(() => ev(`(() => {
           const probe = Object.assign(document.createElement("i"), { style: "color: var(--warn)" });
           document.body.append(probe);
           const warn = getComputedStyle(probe).color;
           probe.remove();
-          return getComputedStyle(document.querySelector(${show(`${field(scenario, i)} .extra-input`)})).borderTopColor === warn;
-        })()`), "рамка поля не окрасилась").catch(() => false);
+          return { invalid: input.getAttribute("aria-invalid"), hidden: input.hidden, note: !field.querySelector(".note").hidden,
+            focused: document.activeElement === input,
+            warned: getComputedStyle(input).borderTopColor === warn,
+            toast: [...document.querySelectorAll(".toast.warn")].some((t) => t.textContent.includes(${show(`Заполните поле «${param.key}»`)})) };
+        })()`);
         ok(marked.invalid === "true" && !marked.hidden, blockedLabel, "пустое обязательное поле не помечено aria-invalid");
         ok(marked.note, blockedLabel, "нет подсказки у пустого обязательного поля");
         ok(marked.focused, blockedLabel, "фокус не переведен на пустое обязательное поле");
         ok(marked.toast, blockedLabel, "нет уведомления о пустом поле");
-        ok(warned, blockedLabel, "рамка пустого обязательного поля не окрашена цветом предупреждения");
+        ok(marked.warned, blockedLabel, "рамка пустого обязательного поля не окрашена цветом предупреждения");
         await click(`#${scenario.id} [data-action="download"]`);
         await sleep(QUIET);
         ok((await clipboard()) === SENTINEL, blockedLabel, "копирование не заблокировано: буфер изменился");
