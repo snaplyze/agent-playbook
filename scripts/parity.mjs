@@ -28,21 +28,43 @@ function readText(path) {
 
 const page = readText(pagePath);
 
-// Встроенные скрипты: исполняемые должны компилироваться, JSON-данные и прочие типы пропускаются.
-const scripts = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map(([, attrs, code], i) => {
-  const id = attrs.match(/\bid\s*=\s*["']?([\w-]+)/i)?.[1];
-  return {
-    code,
-    id,
-    type: (attrs.match(/\btype\s*=\s*["']?([^\s"'>]*)/i)?.[1] ?? "").toLowerCase(),
-    src: /\bsrc\s*=/i.test(attrs),
-    label: `<script #${i + 1}${id ? ` id="${id}"` : ""}>`,
-  };
-});
-const executable = scripts.filter((s) => !s.src && ["", "text/javascript", "application/javascript"].includes(s.type));
-const modules = scripts.filter((s) => !s.src && s.type === "module");
-if (modules.length) die(`${modules[0].label}: type="module" — сверка умеет проверять только классические скрипты`);
+// Разбор атрибутов тега независимо от порядка и регистра; булевы атрибуты получают "".
+function parseAttributes(raw) {
+  const attrs = {};
+  for (const match of raw.matchAll(/([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+    attrs[match[1].toLowerCase()] = match[2] ?? match[3] ?? match[4] ?? "";
+  }
+  return attrs;
+}
+const tagAttributes = (tag) => parseAttributes(tag.replace(/^<\w+\b/, "").replace(/\/?>$/, ""));
+
+// Встроенные скрипты и стили: один проход, чтобы <!-- ... --> игнорировались, а <!-- внутри JS/CSS не трогались.
+const scripts = [];
+const styles = [];
+let firstCode = -1;
+for (const match of page.matchAll(/<!--[\s\S]*?-->|<(script|style)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)) {
+  const [, tagName, attrs, code] = match;
+  if (!tagName) continue;
+  if (firstCode < 0) firstCode = match.index;
+  const tag = tagName.toLowerCase();
+  const parsed = parseAttributes(attrs);
+  if ("src" in parsed) die(`<${tag}> с атрибутом src не допускается`);
+  if (tag === "style") {
+    if ("type" in parsed) die(`<style type=${JSON.stringify(parsed.type)}> не допускается`);
+    styles.push({ code, label: `<style #${styles.length + 1}>` });
+    continue;
+  }
+  const id = parsed.id;
+  const type = (parsed.type ?? "").trim().toLowerCase();
+  const label = `<script #${scripts.length + 1}${id ? ` id="${id}"` : ""}>`;
+  if (!["", "text/javascript", "application/javascript", "application/json"].includes(type)) {
+    die(`${label}: неподдерживаемый type=${JSON.stringify(type)}`);
+  }
+  scripts.push({ code, id, type, label });
+}
+const executable = scripts.filter((s) => s.type !== "application/json");
 if (!executable.length) die(`${pagePath}: нет ни одного исполняемого встроенного скрипта`);
+if (!styles.length) die(`${pagePath}: нет ни одного встроенного <style>`);
 const broken = [];
 for (const script of executable) {
   try {
@@ -53,40 +75,65 @@ for (const script of executable) {
 }
 if (broken.length) die(broken.join("\n"));
 
-// Политика CSP: каждый встроенный исполняемый скрипт и стиль указан хешем, небезопасных источников нет.
-// Атрибуты meta разбираются по именам, а не по порядку: шаблон может поменять их местами.
-function metaAttributes(tag) {
-  const attrs = {};
-  for (const match of tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-    attrs[match[1].toLowerCase()] = match[2] ?? match[3] ?? match[4];
-  }
-  return attrs;
-}
+// Политика CSP: каждый встроенный исполняемый скрипт и стиль указан хешем, лишних директив и источников нет.
+// Разметка без комментариев и тел <script>/<style> (с сохранением смещений) исключает ложные совпадения <meta>/<head>.
+const markupOnly = page.replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, (m) => " ".repeat(m.length));
+if (/<(?:script|style)\b/i.test(markupOnly)) die(`${pagePath}: незакрытый или некорректный тег <script>/<style>`);
 const htmlUnescape = (value) => value
   .replaceAll("&#x27;", "'").replaceAll("&#39;", "'").replaceAll("&quot;", "\"")
   .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-const cspTag = [...page.matchAll(/<meta\b[^>]*>/gi)]
-  .find((match) => metaAttributes(match[0])["http-equiv"]?.toLowerCase() === "content-security-policy") ?? die(`${pagePath}: нет <meta http-equiv="Content-Security-Policy">`);
-const policy = htmlUnescape(metaAttributes(cspTag[0]).content ?? "");
+const cspTag = [...markupOnly.matchAll(/<meta\b[^>]*>/gi)]
+  .find((match) => tagAttributes(match[0])["http-equiv"]?.toLowerCase() === "content-security-policy") ?? die(`${pagePath}: нет <meta http-equiv="Content-Security-Policy">`);
+const policy = htmlUnescape(tagAttributes(cspTag[0]).content ?? "");
 if (!policy) die(`${pagePath}: у <meta http-equiv="Content-Security-Policy"> нет content`);
-if (htmlUnescape(metaAttributes('<meta content="default-src &#x27;none&#x27;" http-equiv="Content-Security-Policy">').content ?? "") !== "default-src 'none'") {
+if (htmlUnescape(tagAttributes('<meta content="default-src &#x27;none&#x27;" http-equiv="Content-Security-Policy">').content ?? "") !== "default-src 'none'") {
   die("CSP: разбор meta зависит от порядка атрибутов");
 }
-const sources = (directive) => policy.split(";").map((part) => part.trim().split(/\s+/)).find(([name]) => name === directive)?.slice(1) ?? [];
 // Политика действует только на то, что идет после нее: <meta> стоит в <head> раньше любого скрипта и стиля.
 const metaAt = cspTag.index;
-const firstCode = page.search(/<(?:script|style)\b/i);
-if (metaAt < page.search(/<head\b/i) || metaAt > page.indexOf("</head>") || metaAt > firstCode) die("CSP: <meta> должен стоять в <head> раньше первого <script> и <style>");
-if (/unsafe-/.test(policy)) die(`CSP разрешает небезопасное: ${policy}`);
+const headStart = markupOnly.search(/<head\b/i);
+const headEnd = markupOnly.search(/<\/head\s*>/i);
+if (headStart < 0 || headEnd < 0 || metaAt < headStart || metaAt > headEnd || firstCode < 0 || metaAt > firstCode) {
+  die("CSP: <meta> должен стоять в <head> раньше первого <script> и <style>");
+}
+if (/unsafe-/i.test(policy)) die(`CSP разрешает небезопасное: ${policy}`);
+const directives = new Map();
+for (const rawPart of policy.split(";")) {
+  const part = rawPart.trim();
+  if (!part) continue;
+  const [name, ...vals] = part.split(/\s+/);
+  const key = name.toLowerCase();
+  if (directives.has(key)) die(`CSP: дублируется директива ${key}: ${policy}`);
+  directives.set(key, vals);
+}
+const expectedDirectives = ["default-src", "script-src", "style-src", "img-src", "base-uri", "form-action"];
+const extraDirectives = [...directives.keys()].filter((k) => !expectedDirectives.includes(k));
+const missingDirectives = expectedDirectives.filter((k) => !directives.has(k));
+if (extraDirectives.length || missingDirectives.length) {
+  die(`CSP: неверный набор директив (лишние: ${extraDirectives.join(", ") || "нет"}, нет: ${missingDirectives.join(", ") || "нет"}): ${policy}`);
+}
+const exactSources = (name, expected) => {
+  const actual = directives.get(name);
+  if (actual.length !== expected.length || actual.some((v, i) => v !== expected[i])) {
+    die(`CSP: ${name} = ${actual.join(" ")}, ожидалось ${expected.join(" ")}`);
+  }
+};
+exactSources("default-src", ["'none'"]);
+exactSources("img-src", ["data:"]);
+exactSources("base-uri", ["'none'"]);
+exactSources("form-action", ["'none'"]);
 const hash = (code) => `'sha256-${createHash("sha256").update(code).digest("base64")}'`;
-for (const script of executable) {
-  if (!sources("script-src").includes(hash(script.code))) die(`CSP: хеша ${script.label} нет в script-src: ${policy}`);
-}
-for (const [, code] of page.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
-  if (!sources("style-src").includes(hash(code))) die(`CSP: хеша <style> нет в style-src: ${policy}`);
-}
-if (sources("script-src").length !== executable.length) die(`CSP: в script-src ${sources("script-src").length} хешей, скриптов ${executable.length}`);
-if (sources("default-src").join() !== "'none'") die(`CSP: default-src должен быть 'none': ${policy}`);
+const checkHashSet = (directive, items, kind) => {
+  const expected = new Set(items.map((item) => hash(item.code)));
+  const actual = directives.get(directive);
+  const actualSet = new Set(actual);
+  if (actual.length !== actualSet.size) die(`CSP: повторяющиеся источники в ${directive}: ${policy}`);
+  if (actualSet.size !== expected.size || [...expected].some((h) => !actualSet.has(h))) {
+    die(`CSP: ${directive} не совпадает с хешами ${kind} (${actualSet.size} в политике, ${expected.size} в странице): ${policy}`);
+  }
+};
+checkHashSet("script-src", executable, "скриптов");
+checkHashSet("style-src", styles, "стилей");
 
 const logic = scripts.find((s) => s.id === "logic")?.code ?? die(`${pagePath}: нет скрипта <script id="logic">`);
 const dataText = scripts.find((s) => s.id === "data")?.code ?? die(`${pagePath}: нет данных <script id="data">`);
@@ -119,8 +166,21 @@ const { model: modelOf, compose } = vm.runInNewContext(`${logic}\nplaybook`, {},
 // Текст по умолчанию каждого сценария — содержимое его <pre>, как его читает страница (textContent). В разметке
 // экранированы только <, > и &; любая другая сущность значила бы, что разбор здесь разошелся с браузером.
 const unescape = (text) => text.replace(/&(lt|gt|amp);|&[#\w]+;/g, (entity, name) => ({ lt: "<", gt: ">", amp: "&" })[name] ?? die(`<pre>: неожиданная сущность ${entity}`));
-const texts = new Map([...page.matchAll(/<section class="scenario" id="([^"]+)"[\s\S]*?<pre class="prompt"[^>]*>([\s\S]*?)<\/pre>/g)]
-  .map(([, id, text]) => [id, unescape(text.replace(/^\n/, ""))])); // браузер отбрасывает один перевод строки сразу после <pre>
+const noComments = page.replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, (m, tag) => tag ? m : "");
+const texts = new Map();
+for (const [, secAttrs, body] of noComments.matchAll(/<section\b([^>]*)>([\s\S]*?)<\/section\s*>/gi)) {
+  const sa = parseAttributes(secAttrs);
+  if (!(sa.class ?? "").split(/\s+/).includes("scenario")) continue;
+  if (!sa.id) die(`${pagePath}: у <section class="scenario"> нет id`);
+  if (texts.has(sa.id)) die(`${pagePath}: дублируется <section class="scenario" id="${sa.id}">`);
+  const preMatch = [...body.matchAll(/<pre\b([^>]*)>([\s\S]*?)<\/pre\s*>/gi)]
+    .find(([, preAttrs]) => (parseAttributes(preAttrs).class ?? "").split(/\s+/).includes("prompt"));
+  if (!preMatch) die(`${pagePath}: у <section class="scenario" id="${sa.id}"> нет <pre class="prompt">`);
+  texts.set(sa.id, unescape(preMatch[2].replace(/^\n/, ""))); // браузер отбрасывает один перевод строки сразу после <pre>
+}
+if (texts.size !== data.scenarios.length) {
+  die(`${pagePath}: на странице ${texts.size} разделов .scenario, а в данных ${data.scenarios.length}`);
+}
 const models = new Map(data.scenarios.map((scenario) => {
   const text = texts.get(scenario.id) ?? die(`${pagePath}: у сценария ${scenario.id} нет <pre> с текстом`);
   return [scenario.id, { model: modelOf(scenario, text), text }];
@@ -157,36 +217,55 @@ function firstDifference(a, b) {
 }
 
 const around = (text, at) => JSON.stringify(text.slice(Math.max(0, at - 30), at + 50));
+function checkLines(model, result, where) {
+  const { lines, first, text } = result;
+  if (!model.params.length) {
+    return lines.length === 0 && first === 0 ? null : `${where}: без параметров ожидались lines=[], first=0`;
+  }
+  if (lines.length !== model.params.length) return `${where}: lines.length=${lines.length}, параметров ${model.params.length}`;
+  const slice = text.split("\n").slice(first, first + lines.length);
+  if (slice.length !== lines.length || slice.some((line, i) => line !== lines[i])) {
+    return `${where}: compose().lines/first=${first} расходятся со строками текста`;
+  }
+  return null;
+}
 let failed = 0;
 let defaultsFailed = 0;
 // Состояния по умолчанию из данных дают текст, который страница показывает без JS.
 for (const [id, { model, text }] of models) {
-  let built;
+  let result;
   try {
-    ({ text: built } = compose(model, model.defaults, data.missing));
+    result = compose(model, model.defaults, data.missing);
   } catch (error) {
-    built = `<ошибка: ${error.message}>`;
+    result = { text: `<ошибка: ${error.message}>`, lines: [], first: -1 };
   }
-  if (built !== text) {
+  if (result.text !== text) {
     defaultsFailed += 1;
-    const at = firstDifference(built, text);
-    console.error(`${id}: состояния по умолчанию из данных дают другой текст, чем <pre> (с позиции ${at}):\n  данные: ${around(built, at)}\n  <pre>:  ${around(text, at)}`);
+    const at = firstDifference(result.text, text);
+    console.error(`${id}: состояния по умолчанию из данных дают другой текст, чем <pre> (с позиции ${at}):\n  данные: ${around(result.text, at)}\n  <pre>:  ${around(text, at)}`);
+  } else {
+    const lineError = checkLines(model, result, `${id} (по умолчанию)`);
+    if (lineError) { defaultsFailed += 1; console.error(lineError); }
   }
 }
 for (const { id, states, expected } of cases) {
   const { model } = models.get(id);
   if (states.length !== model.params.length) die(`${casesPath}: у случая ${id} ${states.length} состояний, параметров ${model.params.length}`);
-  let text;
+  let result;
   try {
-    ({ text } = compose(model, states, data.missing));
+    result = compose(model, states, data.missing);
   } catch (error) {
-    text = `<ошибка: ${error.message}>`;
+    result = { text: `<ошибка: ${error.message}>`, lines: [], first: -1 };
   }
-  if (text !== expected) {
+  const lineError = result.text === expected ? checkLines(model, result, `${id} ${JSON.stringify(states)}`) : null;
+  if (result.text !== expected || lineError) {
     failed += 1;
     if (failed <= SHOWN) {
-      const at = firstDifference(text, expected);
-      console.error(`${id} ${JSON.stringify(states)}: расхождение с позиции ${at} (длина страницы ${text.length}, build.py ${expected.length}):\n  страница: ${around(text, at)}\n  build.py: ${around(expected, at)}`);
+      if (lineError) console.error(lineError);
+      else {
+        const at = firstDifference(result.text, expected);
+        console.error(`${id} ${JSON.stringify(states)}: расхождение с позиции ${at} (длина страницы ${result.text.length}, build.py ${expected.length}):\n  страница: ${around(result.text, at)}\n  build.py: ${around(expected, at)}`);
+      }
     }
   }
 }
