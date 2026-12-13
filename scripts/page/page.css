@@ -312,6 +312,7 @@ footer p { margin: 0; max-width: 52rem; }
 @media (prefers-reduced-motion: reduce) {
   .listbox-pop, .listbox-pop[data-side="top"], .listbox-pop.sheet { --from: 0px; }
   .btn:active, .btn-text:active, .chip:active, .select-trigger:active, .theme button:active { transform: none; }
+  .extra-input { transition: none; }
   .extra-input.is-shake { animation: none; }
   .extra { transition: none; }
   .rail ul::before, .budget-fill { transition: none; }
