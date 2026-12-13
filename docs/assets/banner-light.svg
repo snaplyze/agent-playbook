@@ -30,8 +30,8 @@
     </g>
 
     <text x="128" y="83" fill="#0F172A" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="36" font-weight="800" letter-spacing="-0.8">agent-playbook</text>
-    <rect x="420" y="57" width="84" height="30" rx="15" fill="#E8F0FE" stroke="#C7D9FC"/>
-    <text x="462" y="77" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">00–05</text>
+    <rect x="452" y="57" width="84" height="30" rx="15" fill="#E8F0FE" stroke="#C7D9FC"/>
+    <text x="494" y="77" text-anchor="middle" fill="#1E3A8A" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700">00–05</text>
 
     <text x="56" y="142" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="21" font-weight="500">Самодостаточные промпты и страница параметров для AI-агентов, работающих с кодом</text>
 

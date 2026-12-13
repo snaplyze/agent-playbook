@@ -16,10 +16,11 @@
   // --- Тема: системная, светлая или тёмная; выбор хранится в localStorage. Цвет theme-color — фон страницы
   // (--paper) выбранной темы: единственный источник цветов — CSS.
   const themeButtons = [...document.querySelectorAll("[data-theme-set]")];
+  const themeMetas = [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => [m, m.getAttribute("content")]);
   function applyTheme(value) {
     if (value) root.dataset.theme = value; else delete root.dataset.theme;
     const paper = getComputedStyle(root).getPropertyValue("--paper").trim();
-    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", paper));
+    themeMetas.forEach(([m, initial]) => m.setAttribute("content", value ? paper : initial));
     themeButtons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeSet === (value || ""))));
   }
   themeButtons.forEach((b) => b.addEventListener("click", () => {
@@ -62,7 +63,7 @@
     const options = [...pop.querySelectorAll('[role="option"]')];
     const valueEl = trigger.querySelector(".select-value");
     const labels = param.option.map((o) => o.label.toLowerCase());
-    let current = Number(trigger.dataset.value), active = current, typed = "", typeTimer = 0;
+    let current = Number(trigger.dataset.value), active = current, nextActive = null, typed = "", typeTimer = 0;
     const isOpen = () => popoverApi ? pop.matches(":popover-open") : pop.classList.contains("is-open");
 
     function place() {
@@ -91,7 +92,20 @@
       trigger.setAttribute("aria-activedescendant", options[active].id);
       if (scroll) options[active].scrollIntoView({ block: "nearest" });
     }
-    const onScroll = (e) => { if (!(e.target instanceof Node && pop.contains(e.target))) place(); };
+    let scrollRaf = 0;
+    const onScroll = (e) => {
+      if (e.target instanceof Node && pop.contains(e.target)) return;
+      if (scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        if (!isOpen()) return;
+        if (!(narrow.matches || coarse.matches)) {
+          const r = trigger.getBoundingClientRect();
+          if (r.bottom < 0 || r.top > innerHeight) { closeList(); return; }
+        }
+        place();
+      });
+    };
     function opened(on) {
       trigger.setAttribute("aria-expanded", String(on));
       if (on) {
@@ -100,6 +114,8 @@
         addEventListener("scroll", onScroll, { capture: true, passive: true });
         addEventListener("resize", place);
       } else {
+        active = current;
+        if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
         trigger.removeAttribute("aria-activedescendant");
         removeEventListener("scroll", onScroll, { capture: true });
         removeEventListener("resize", place);
@@ -108,18 +124,22 @@
     const outside = (e) => { if (!pop.contains(e.target) && !trigger.contains(e.target)) closeList(); };
     function openList(focusIndex) {
       if (isOpen()) { if (focusIndex !== undefined) setActive(focusIndex, true); return; }
-      active = focusIndex === undefined ? current : focusIndex;
+      nextActive = focusIndex === undefined ? current : focusIndex;
+      active = nextActive;
       if (popoverApi) pop.showPopover();
-      else { pop.classList.add("is-open"); opened(true); document.addEventListener("pointerdown", outside, true); }
+      else { nextActive = null; pop.classList.add("is-open"); opened(true); document.addEventListener("pointerdown", outside, true); }
     }
     function closeList() {
       if (!isOpen()) return;
+      active = current;
+      nextActive = null;
       if (popoverApi) pop.hidePopover();
       else { pop.classList.remove("is-open"); opened(false); document.removeEventListener("pointerdown", outside, true); }
     }
     function set(i) {
-      if (i === current) return false;
+      if (i === current) { active = i; return false; }
       current = i;
+      active = i;
       trigger.dataset.value = String(i);
       valueEl.textContent = param.option[i].label;
       options.forEach((o, k) => o.setAttribute("aria-selected", String(k === i)));
@@ -127,7 +147,16 @@
     }
     function commit(i) { const changed = set(i); closeList(); if (changed) onChange(); }
     if (popoverApi) {
-      pop.addEventListener("beforetoggle", (e) => { if (e.newState === "open") place(); });
+      pop.addEventListener("beforetoggle", (e) => {
+        if (e.newState === "open") {
+          active = nextActive !== null ? nextActive : current;
+          nextActive = null;
+          place();
+        } else {
+          active = current;
+          nextActive = null;
+        }
+      });
       pop.addEventListener("toggle", (e) => opened(e.newState === "open"));
     } else {
       trigger.addEventListener("click", () => isOpen() ? closeList() : openList());
@@ -162,8 +191,9 @@
       }
     });
     trigger.addEventListener("keyup", (e) => { if (e.key === " ") e.preventDefault(); });
+    pop.addEventListener("mousedown", (e) => e.preventDefault());
     options.forEach((o, i) => {
-      o.addEventListener("pointermove", () => { if (i !== active) setActive(i); });
+      o.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse" && i !== active) setActive(i); });
       o.addEventListener("click", () => { trigger.focus({ preventScroll: true }); commit(i); });
     });
     return { set, value: () => current };
@@ -187,21 +217,44 @@
     const section = document.getElementById(id);
     if (scroll && section.getBoundingClientRect().top < 0) section.scrollIntoView({ block: "start" });
   }
+  const sectionIds = new Set(sections.map((s) => s.id));
+  const hashId = () => { const id = location.hash.slice(1); return sectionIds.has(id) ? id : null; };
+  let activeId = hashId() || sections[0].id;
   function go(id, scroll) {
-    if (!document.getElementById(id).hidden) return show(id, scroll);
+    if (activeId === id && !document.getElementById(id).hidden) return show(id, scroll);
+    activeId = id;
     const run = () => show(id, scroll);
     if (document.startViewTransition && !reduced.matches) document.startViewTransition(run); else run();
   }
-  const current = () => sections.some((s) => s.id === location.hash.slice(1)) ? location.hash.slice(1) : sections[0].id;
-  links.forEach((link) => link.addEventListener("click", (event) => {
-    event.preventDefault();
-    history.replaceState(null, "", "#" + link.dataset.id);
-    go(link.dataset.id, true);
-  }));
-  addEventListener("hashchange", () => go(current(), true));
-  show(current(), false);
+  document.querySelectorAll('.rail a[href^="#"]').forEach((link) => {
+    const id = link.getAttribute("href").slice(1);
+    if (!sectionIds.has(id)) return;
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (location.hash !== "#" + id) {
+        try { history.pushState(null, "", "#" + id); } catch {}
+      }
+      go(id, true);
+    });
+  });
+  const skipLink = document.querySelector(".skip");
+  if (skipLink) {
+    skipLink.addEventListener("click", (event) => {
+      event.preventDefault();
+      const main = document.getElementById("main");
+      if (main) { main.focus(); main.scrollIntoView({ block: "start" }); }
+    });
+  }
+  function syncFromHash() {
+    const id = hashId();
+    if (id) { if (id !== activeId) go(id, true); return; }
+    if (!location.hash && activeId !== sections[0].id) go(sections[0].id, true);
+  }
+  addEventListener("popstate", syncFromHash);
+  addEventListener("hashchange", syncFromHash);
+  show(activeId, false);
   // Браузер прокрутил к якорю до того, как скрипт спрятал остальные промпты: выравниваем заново.
-  if (location.hash) document.getElementById(current()).scrollIntoView({ block: "start" });
+  if (hashId()) document.getElementById(activeId).scrollIntoView({ block: "start" });
   addEventListener("resize", moveIndicator);
   if (document.fonts) document.fonts.ready.then(moveIndicator);
 
@@ -225,7 +278,8 @@
       const sa = [...a.picked].sort(), sb = [...b.picked].sort();
       return sa.every((v, k) => v === sb[k]);
     }
-    return a.index === b.index && clean(a.input || "") === clean(b.input || "");
+    if (a.index !== b.index) return false;
+    return param.option[a.index].input === undefined || clean(a.input || "") === clean(b.input || "");
   }
 
   sections.forEach((section) => {
@@ -301,11 +355,16 @@
         const value = state.input || "";
         const need = option.input !== undefined;
         const empty = need && !clean(value);
+        const invalid = empty && touched.has(field);
+        const note = field.querySelector(".note");
         if (input.value !== value) input.value = value;
         input.hidden = !need;
+        input.required = need;
         input.placeholder = option.input || "";
-        input.setAttribute("aria-invalid", String(empty));
-        field.querySelector(".note").hidden = !(empty && touched.has(field));
+        input.setAttribute("aria-invalid", String(invalid));
+        note.hidden = !invalid;
+        if (invalid) input.setAttribute("aria-describedby", note.id);
+        else input.removeAttribute("aria-describedby");
       }
       if (extra) extra.dataset.open = String(Boolean(input && !input.hidden));
     }
@@ -336,7 +395,11 @@
       if (longer && !over) toast("warn", "Промпт длиннее " + count(limit) + ": клиент может не принять его одним сообщением", 8000);
       over = longer;
       changed.forEach((i) => replay(fields[i], "is-pulse"));
-      if (resetButton) resetButton.disabled = text === defaultText;
+      if (resetButton) {
+        const cleanState = dirtyCount === 0;
+        resetButton.disabled = cleanState;
+        resetButton.setAttribute("aria-hidden", String(cleanState));
+      }
     }
     section.addEventListener("input", (event) => {
       if (event.target.matches(".extra-input")) touched.add(event.target.closest(".field"));
@@ -396,9 +459,11 @@
       done(event.currentTarget, "Скачано", "ok", "Файл " + section.dataset.file + " скачан");
     });
     if (resetButton) resetButton.addEventListener("click", () => {
+      const wasFocused = document.activeElement === resetButton;
       touched.clear();
       fields.forEach((field, i) => sync(field, model.defaults[i]));
       render();
+      if (wasFocused) section.querySelector(".params-head h3")?.focus({ preventScroll: true });
       toast("ok", "Параметры сброшены");
     });
   });
