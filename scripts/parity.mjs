@@ -6,8 +6,8 @@
 // Случаи: все параметры по умолчанию; каждый вариант каждого параметра при остальных по умолчанию (с вводом,
 // в том числе с разными пробельными символами); полный перебор сочетаний, где их мало; все параметры не по умолчанию.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { around, checkScenarioCoverage, firstDifference, loadCases, readText } from "./test-util.mjs";
 
 const SHOWN = 10; // сколько расхождений печатать подробно
 
@@ -18,15 +18,8 @@ function die(message) {
 
 const [pagePath, casesPath] = process.argv.slice(2);
 if (!pagePath || !casesPath) die("запуск: node scripts/parity.mjs <страница index.html> <cases.json>");
-function readText(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    return die(`${path}: не прочитать (${error.code ?? error.message})`);
-  }
-}
 
-const page = readText(pagePath);
+const page = readText(pagePath, die);
 
 // Разбор атрибутов тега независимо от порядка и регистра; булевы атрибуты получают "".
 function parseAttributes(raw) {
@@ -138,29 +131,13 @@ checkHashSet("style-src", styles, "стилей");
 const logic = scripts.find((s) => s.id === "logic")?.code ?? die(`${pagePath}: нет скрипта <script id="logic">`);
 const dataText = scripts.find((s) => s.id === "data")?.code ?? die(`${pagePath}: нет данных <script id="data">`);
 let data;
-let payload;
-let cases;
 try {
   data = JSON.parse(dataText);
 } catch (error) {
   die(`${pagePath}: данные страницы не разбираются как JSON: ${error.message}`);
 }
-try {
-  payload = JSON.parse(readText(casesPath));
-} catch (error) {
-  die(`${casesPath}: не разбирается как JSON: ${error.message}`);
-}
-const stable = (value) => Array.isArray(value)
-  ? `[${value.map(stable).join(",")}]`
-  : value && typeof value === "object"
-    ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stable(value[key])}`).join(",")}}`
-    : JSON.stringify(value);
-if (!payload || payload.version !== 1 || !Array.isArray(payload.cases) || payload.count !== payload.cases.length) {
-  die(`${casesPath}: нужен cases.json с манифестом version/count/scenarios/sha256 и полным набором случаев`);
-}
-cases = payload.cases;
-const digest = createHash("sha256").update(stable(cases)).digest("hex");
-if (payload.sha256 !== digest) die(`${casesPath}: хеш случаев не совпадает с манифестом; файл изменен или усечен`);
+const loaded = loadCases(casesPath, die);
+const { cases } = loaded;
 const { model: modelOf, compose } = vm.runInNewContext(`${logic}\nplaybook`, {}, { filename: "<script id=\"logic\">" });
 
 // Текст по умолчанию каждого сценария — содержимое его <pre>, как его читает страница (textContent). В разметке
@@ -186,37 +163,8 @@ const models = new Map(data.scenarios.map((scenario) => {
   return [scenario.id, { model: modelOf(scenario, text), text }];
 }));
 if (!models.size) die(`${pagePath}: на странице нет сценариев`);
-if (!Array.isArray(cases) || !cases.length) die(`${casesPath}: нет ни одного случая`);
-const perScenario = new Map();
-cases.forEach((item, i) => {
-  if (!models.has(item?.id)) die(`${casesPath}, случай ${i}: неизвестный сценарий ${JSON.stringify(item?.id)}; на странице: ${[...models.keys()].join(", ")}`);
-  if (!Array.isArray(item.states) || typeof item.expected !== "string") die(`${casesPath}, случай ${i}: нужны states (массив) и expected (строка)`);
-  perScenario.set(item.id, (perScenario.get(item.id) ?? 0) + 1);
-});
-const uncovered = [...models.keys()].filter((id) => !perScenario.has(id));
-if (uncovered.length) die(`${casesPath}: нет случаев для сценариев страницы: ${uncovered.join(", ")}`);
-if (!payload.scenarios || typeof payload.scenarios !== "object" || Array.isArray(payload.scenarios)) {
-  die(`${casesPath}: в манифесте нет карты scenarios`);
-}
-const manifestIds = Object.keys(payload.scenarios);
-if (manifestIds.length !== models.size || manifestIds.some((id) => !models.has(id))) {
-  die(`${casesPath}: манифест перечисляет не те сценарии: ${manifestIds.join(", ")}`);
-}
-for (const id of models.keys()) {
-  if (payload.scenarios[id] !== perScenario.get(id)) {
-    die(`${casesPath}: покрытие ${id} — ${perScenario.get(id) ?? 0} случаев, в манифесте ${payload.scenarios[id]}`);
-  }
-}
+checkScenarioCoverage(casesPath, loaded, [...models.keys()], die);
 
-// Индекс первого различия в единицах UTF-16 (как у slice и индексов строк), до длины большей строки.
-function firstDifference(a, b) {
-  const shared = Math.min(a.length, b.length);
-  let i = 0;
-  while (i < shared && a[i] === b[i]) i += 1;
-  return i;
-}
-
-const around = (text, at) => JSON.stringify(text.slice(Math.max(0, at - 30), at + 50));
 function checkLines(model, result, where) {
   const { lines, first, text } = result;
   if (!model.params.length) {

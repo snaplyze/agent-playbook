@@ -6,7 +6,7 @@
   python3 scripts/build.py --site _site   дополнительно собрать страницу в каталог _site
 
 Полная проверка, как в CI (<tmp> — каталог вне репозитория): --check --site <tmp>/site --parity-cases <tmp>/cases.json,
-затем node scripts/parity.mjs <tmp>/site/index.html <tmp>/cases.json.
+затем node scripts/parity.mjs <tmp>/site/index.html <tmp>/cases.json и node scripts/smoke.mjs <tmp>/site/index.html <tmp>/cases.json.
 """
 import sys
 
@@ -60,8 +60,8 @@ SPACES = re.compile(f"[{WHITESPACE}]+")
 #  - номер версии «1.2.3» запрещен, а четыре числа через точку («10.0.0.1») — нет: так записан IPv4-адрес
 #    (версия из четырех частей тоже пройдет); дата с годом из четырех цифр («14.10.2026») не совпадает.
 FORBIDDEN = [re.compile(pattern, re.I) for pattern in (
-    r"\b(?:codex|claude|cursor|gemini|copilot|windsurf|aider|cline|roo|jules|openai|anthropic|chatgpt|deepseek"
-    r"|mistral|qwen|grok|llama|sonnet|opus|haiku|jetbrains|intellij|vscode|plugins?)\b",
+    r"\b(?:codex|claude|cursor|gemini|copilot|windsurf|aider|cline|roo|jules|opencode|antigravity|devin|augment|kiro|junie"
+    r"|openai|anthropic|chatgpt|deepseek|mistral|qwen|grok|llama|sonnet|opus|haiku|jetbrains|intellij|vscode|plugins?)\b",
     r"\bgpt", r"(?-i:\bZed\b)", r"\bvs[\s-]?code\b", r"\bvisual studio\b",
     r"\b(?:клод|копайлот|копилот|джемини|виндсерф|антропик|опен\s?эй\s?ай|чат[\s-]?gpt"
     r"|чат[\s-]?джи[\s-]?пи[\s-]?ти|джи[\s-]?пи[\s-]?ти)\w*",
@@ -74,7 +74,7 @@ FORBIDDEN = [re.compile(pattern, re.I) for pattern in (
 FORBIDDEN_SAMPLES = [
     ("Клод", True), ("у Клода", True), ("ChatGPT", True), ("GPT-4o", True), ("чат-джи-пи-ти", True),
     ("Sonnet", True), ("Opus", True), ("Llama", True), ("VS Code", True), ("plugin", True), ("плагин", True),
-    ("Cursor", True), ("CLAUDE.md", True), ("Zed", True), ("`$goal`", True), ("версия 3.11.4", True), ("v2", True),
+    ("Cursor", True), ("CLAUDE.md", True), ("Zed", True), ("OpenCode", True), ("`$goal`", True), ("версия 3.11.4", True), ("v2", True),
     ("$HOME/x", False), ("$RUNNER_TEMP", False), ("10.0.0.1", False), ("192.168.1.10.", False),
     ("14.10.2026", False), ("курсор", False), ("кодекс", False), ("zed", False), ("organized", False),
     ("Python 3.11+", False),
@@ -152,7 +152,7 @@ def string_list(table, key, where):
 
 def single_line(where, key, *values):
     """Строка параметра в промпте — одна строка: страница находит раздел параметров и подсвечивает строки по номерам."""
-    if any("\n" in value for value in values):
+    if any("\n" in value or "\r" in value for value in values):
         fail(f"{where}: поле «{key}» не должно содержать перевод строки")
 
 
@@ -300,7 +300,7 @@ def params_block(scenario, states=None):
 def split(scenario):
     """Текст до и после раздела параметров; страница собирает промпт так же."""
     if not scenario["params"]:
-        return scenario["text"].replace(PARAMS + "\n\n", ""), ""
+        return re.sub(rf"{re.escape(PARAMS)}\n?\n?", "", scenario["text"], count=1), ""
     return scenario["text"].split(PARAMS)
 
 
@@ -427,9 +427,13 @@ def check_reference(errors):
         actual = assemble(REFERENCE_SCENARIO, states)
         if actual != expected:
             errors.append(f"эталон {number}: ожидалось {expected!r}, собрано {actual!r}")
-    scenario, expected = REFERENCE_NO_PARAMS
-    if assemble(scenario) != expected:
-        errors.append(f"эталон без параметров: ожидалось {expected!r}, собрано {assemble(scenario)!r}")
+    for scenario, expected in (
+        REFERENCE_NO_PARAMS,
+        ({"text": f"до\n{PARAMS}\nпосле", "params": []}, "до\nпосле"),
+        ({"text": f"до\n{PARAMS}", "params": []}, "до\n"),
+    ):
+        if assemble(scenario) != expected:
+            errors.append(f"эталон без параметров: ожидалось {expected!r}, собрано {assemble(scenario)!r}")
 
 
 # --- README: таблицы между маркерами -----------------------------------------------------------
@@ -463,7 +467,8 @@ def readme_tables(scenarios, built):
                 variants = f"любые из: {', '.join(param['choices'])} (по умолчанию {default})"
             else:
                 labels = [option_label(o) for o in param["option"]]
-                variants = f"{labels[0]} (по умолчанию); " + "; ".join(labels[1:])
+                rest = "; ".join(labels[1:])
+                variants = f"{labels[0]} (по умолчанию)" + (f"; {rest}" if rest else "")
             params.append(f"| {s['num']} {md_cell(s['name'])} | {md_cell(param['key'])} | {md_cell(variants)} |")
     return {"scenarios": "\n".join(rows), "params": "\n".join(params)}
 
@@ -754,13 +759,18 @@ def check_code(errors):
             errors.append(f"CODE: build_csp пропустил {label}")
         except ValueError:
             pass
+    # Якоря страницы: битый #anchor в page.html ловится check_page_anchors().
+    page_anchor_errors = []
+    check_page_anchors('<a href="#ok">1</a><a href="#broken">2</a><main id="ok"></main>', page_anchor_errors)
+    if len(page_anchor_errors) != 1 or "#broken" not in page_anchor_errors[0]:
+        errors.append(f"CODE: check_page_anchors не поймал битый якорь: {page_anchor_errors}")
 
 
 def describe(states):
     return "по умолчанию" if states is None else json.dumps(states, ensure_ascii=False)[:200]
 
 
-def check(scenarios, rules, built, variants, files, readme, current_readme):
+def check(scenarios, rules, built, variants, files, readme, current_readme, page=None):
     errors = []
     # Собранное совпадает с файлами в репозитории.
     expected = {f"prompts/{s['file']}": text for s, text in zip(scenarios, built)}
@@ -802,6 +812,8 @@ def check(scenarios, rules, built, variants, files, readme, current_readme):
     check_code(errors)
     check_links(files, errors)
     check_numbers(scenarios, rules, errors)
+    if page is not None:
+        check_page_anchors(page, errors)
     return errors
 
 
@@ -1017,6 +1029,31 @@ def content_security_policy(page):
         fail(str(error))
 
 
+class _AnchorCollector(HTMLParser):
+    """Собирает id и внутренние ссылки href='#...' итоговой HTML-страницы."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.ids = set()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if name == "id" and value:
+                self.ids.add(value)
+            elif tag == "a" and name == "href" and value and value.startswith("#"):
+                self.hrefs.append(value[1:])
+
+
+def check_page_anchors(page, errors):
+    """Проверяет, что все внутренние ссылки href='#...' на собранной странице ведут на существующий id."""
+    collector = _AnchorCollector()
+    collector.feed(page)
+    collector.close()
+    for target in sorted(set(collector.hrefs) - collector.ids):
+        errors.append(f"page.html: битый внутренний якорь #{target} (нет элемента с id=\"{target}\")")
+
+
 def render_site(scenarios, built):
     """Текст страницы из scripts/page/ и сценариев; ошибка шаблона (неизвестная метка и т. п.) — fail."""
     data = [page_scenario(s) for s in scenarios]
@@ -1026,24 +1063,29 @@ def render_site(scenarios, built):
     sha = html.escape(os.environ.get("GITHUB_SHA", "")[:7])
     built_from = f' Собрано из коммита <a href="https://github.com/{html.escape(REPO)}/commit/{sha}">{sha}</a>.' if sha else ""
     source = page_source()
+    if source["page.html"].count("@CSP@") != 1:
+        fail("page.html: метка @CSP@ должна встречаться в шаблоне ровно один раз")
+    csp_sentinel = f"__CSP_{hashlib.sha256(source['page.html'].encode()).hexdigest()}__"
     css = fill(source["page.css"], {}, "page.css")
     paper_light, paper_dark = theme_colors(css)
+    num_range = f"{scenarios[0]['num']}–{scenarios[-1]['num']}" if len(scenarios) > 1 else scenarios[0]["num"]
     page = fill(source["page.html"], {
         "STYLE": css,
         "PAPER_LIGHT": paper_light, "PAPER_DARK": paper_dark,
-        "CSP": "@CSP@",  # место политики: хеши считаются по готовой странице, ниже метка заменяется ею
+        "CSP": csp_sentinel,  # место политики: хеши считаются по готовой странице, ниже маркер заменяется ею
         "LOGIC": fill(source["logic.js"], {"WHITESPACE": WHITESPACE}, "logic.js"),
         "APP": fill(source["app.js"], {}, "app.js"),
         "RAIL": rail,
+        "RANGE": html.escape(num_range),
         "SECTIONS": "".join(scenario_section(s, t) for s, t in zip(scenarios, built)),
         "DATA": json.dumps({"missing": MISSING, "limit": PROMPT_LIMIT, "scenarios": data}, ensure_ascii=False).translate(JSON_ESCAPES),
         "ICON_BRAND": ICON["brand"], "ICON_GITHUB": ICON["github"],
         "ICON_AUTO": ICON["auto"], "ICON_SUN": ICON["sun"], "ICON_MOON": ICON["moon"],
         "REPO": html.escape(REPO), "BUILT": built_from,
     }, "page.html")
-    if page.count("@CSP@") != 1:
-        fail("page.html: метка @CSP@ должна встречаться в странице ровно один раз")
-    return page.replace("@CSP@", html.escape(content_security_policy(page)))
+    if page.count(csp_sentinel) != 1:
+        fail("page.html: маркер CSP повреждён при сборке страницы")
+    return page.replace(csp_sentinel, html.escape(content_security_policy(page)))
 
 
 def build_site(page, out):
@@ -1053,7 +1095,7 @@ def build_site(page, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="только проверить, ничего не записывая")
+    parser.add_argument("--check", action="store_true", help="проверить сборку и тесты; не обновляет prompts/ и README.md")
     parser.add_argument("--site", type=Path, help="каталог для страницы GitHub Pages")
     parser.add_argument("--parity-cases", type=Path, help="записать случаи для scripts/parity.mjs")
     args = parser.parse_args()
@@ -1064,7 +1106,7 @@ def main():
     variants = all_variants(scenarios) if args.check or args.parity_cases else []
     page = render_site(scenarios, built) if args.check or args.site else None  # --check собирает страницу и без записи
     if args.check:
-        errors = check(scenarios, rules, built, variants, repo_files(), readme, current_readme)
+        errors = check(scenarios, rules, built, variants, repo_files(), readme, current_readme, page=page)
         for s, text in zip(scenarios, built):
             print(f"prompts/{s['file']}: {len(text)} символов")
         if errors:

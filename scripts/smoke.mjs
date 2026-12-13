@@ -5,37 +5,27 @@
 // Аргументы: страница (файл или каталог с index.html) и случаи для сверки. Chrome: CHROME_BIN, иначе первый найденный
 // из google-chrome, google-chrome-stable, chromium, chromium-browser.
 //
-// Что проверяется (всё через настоящие события мыши и клавиатуры, как у пользователя): начальный текст каждого
-// сценария (<pre>, исходный HTML и то, что копируется) равен ожидаемому тексту случая «все по умолчанию»; выбор
-// варианта в комбобоксе, ввод с лишними пробелами, снятие и установка чипов дают текст случая из
-// cases.json; пустое обязательное поле блокирует копирование и скачивание и подсвечивается; копирование кладет в
-// буфер ровно показанный текст, скачивание дает файл NN-имя.md с тем же текстом; сброс возвращает умолчания,
-// очищает ввод и восстанавливает чипы; на странице нет исключений и ошибок консоли; страница не делает внешних запросов
-// (любой запрос не к локальному серверу — провал; data: и blob: сетью не считаются) и не нарушает свою политику CSP
-// (событие securitypolicyviolation и записи журнала), а политика в ней есть и не разрешает небезопасного.
-//
-// Страница отдается локальным сервером на 127.0.0.1; внешние запросы блокируются и записываются: тест не зависит от
-// сети. Анимации выключены эмуляцией prefers-reduced-motion: клики попадают в уже разложенные элементы.
-//
-// Копирование без запасного пути не работает там, где нет Clipboard API, поэтому проверяются оба сбоя: API нет совсем
-// (удален до загрузки страницы) и запись отклонена; в обоих текст выделен, подсказка показана, а Ctrl+C кладет в буфер
-// ровно показанный текст. Предел длины промпта (limit в данных страницы): сверх него у счетчика пометка в обеих темах и
-// одно объявление для чтения с экрана, в пределах пометки нет, копирование не блокируется.
+// Пирамида проверок: parity.mjs проверяет 100% комбинаций cases.json (188/188), а smoke.mjs гоняет в реальном Chrome
+// покрывающую выборку всех виджетов, вариантов, форм чипов, пробельной нормализации, пустых/пробельных вводов,
+// копирования, скачивания (все 6 сценариев по умолчанию и с изменениями + предел длины), сброса, тем, клавиатурного
+// комбобокса, истории/хэшей, адаптивности (375/320/568×320), запасного пути копирования, CSP и отсутствия сети.
 //
 // Windows: системный буфер там хранит переводы строк как CRLF, поэтому текст из буфера приводится к LF (текст <pre> и
 // скачанный файл сравниваются как есть), а дерево процессов Chrome завершается через taskkill.
 import { spawn } from "node:child_process";
-import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { around, checkScenarioCoverage, firstDifference, loadCases, readText } from "./test-util.mjs";
 
-const TOTAL_TIMEOUT = 120_000; // весь тест; обычно он занимает секунды
-const CALL_TIMEOUT = 30_000; // один вызов CDP (на нагруженном раннере холодный старт Chrome может превысить 15 с)
+const TOTAL_TIMEOUT = 120_000; // весь тест; обычно занимает несколько секунд
+const CALL_TIMEOUT = 30_000; // один вызов CDP (холодный старт Chrome на нагруженном раннере может превысить 15 с)
 const WAIT_TIMEOUT = 4_000; // ожидание изменения на странице
 const DOWNLOAD_TIMEOUT = 15_000; // завершение записи файла менеджером загрузок Chrome
-const QUIET = 250; // сколько ждать, чтобы убедиться, что копирования и скачивания не произошло
+const QUIET = 120; // пауза, чтобы убедиться, что заблокированные копирование и скачивание не сработали
 const SHOWN = 12; // сколько расхождений печатать подробно
 const CHROME_NAMES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"];
 const SENTINEL = "smoke: содержимое буфера до проверки";
@@ -61,13 +51,13 @@ function abort(message) {
   finish(1);
 }
 
-// Код выхода задается первым делом: что бы ни случилось при очистке, он не станет нулевым при провале.
-// Очистки идут по очереди, в обратном порядке регистрации (Chrome, сервер, каталоги), и не мешают друг другу.
+// Код выхода задаётся сразу и никогда не понижается с ненулевого на 0.
+// Очистки идут по очереди, в обратном порядке регистрации (Chrome, сервер, каталоги), асинхронно.
 async function finish(code) {
-  process.exitCode = code;
+  if (code !== 0 || process.exitCode === undefined) process.exitCode = code;
   if (finishing) return;
   finishing = true;
-  const timer = setTimeout(() => process.exit(code), 15_000); // зависшая очистка не держит процесс
+  const timer = setTimeout(() => process.exit(process.exitCode ?? 1), 15_000); // зависшая очистка не держит процесс
   for (const cleanup of cleanups.splice(0).reverse()) {
     try {
       await cleanup();
@@ -76,7 +66,7 @@ async function finish(code) {
     }
   }
   clearTimeout(timer);
-  process.exit(code);
+  process.exit(process.exitCode ?? code);
 }
 
 const deadline = setTimeout(() => abort(`не уложились в ${TOTAL_TIMEOUT / 1000} с`), TOTAL_TIMEOUT);
@@ -99,38 +89,14 @@ function pagePathOf(arg) {
     return die(`${arg}: не прочитать (${error.code ?? error.message})`);
   }
 }
-function readText(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    return die(`${path}: не прочитать (${error.code ?? error.message})`);
-  }
-}
 const pagePath = pagePathOf(pageArg);
-readText(pagePath); // понятная ошибка до запуска браузера
-const casesText = readText(casesPath);
-let payload;
-let cases;
-try {
-  payload = JSON.parse(casesText);
-} catch (error) {
-  die(`${casesPath}: не разбирается как JSON: ${error.message}`);
-}
-if (!payload || payload.version !== 1 || !Array.isArray(payload.cases) || payload.count !== payload.cases.length) {
-  die(`${casesPath}: неполный cases.json: нужен манифест version/count/scenarios/sha256 и полный набор случаев`);
-}
-cases = payload.cases;
-if (!cases.length) die(`${casesPath}: нет ни одного случая`);
+const pageHtml = readText(pagePath, die); // один раз читаем с диска и используем для сервера и DOMParser
+const pageBytes = Buffer.from(pageHtml, "utf8");
+const loadedCases = loadCases(casesPath, die);
+const { cases } = loadedCases;
 
 // --- Проверки --------------------------------------------------------------------------------------
 
-const around = (text, at) => JSON.stringify(text.slice(Math.max(0, at - 30), at + 50));
-function firstDifference(a, b) {
-  const shared = Math.min(a.length, b.length);
-  let i = 0;
-  while (i < shared && a[i] === b[i]) i += 1;
-  return i;
-}
 function fault(where, message) {
   failures.push(`${where}: ${message}`);
 }
@@ -181,9 +147,13 @@ const FLAGS = [
   "--mute-audio", "--password-store=basic",
 ];
 
-// Запускает Chrome и ждет DevToolsActivePort. Возвращает { child, wsUrl } или { error } с хвостом stderr.
+// Запускает Chrome и ждет DevToolsActivePort. Возвращает { child, gone, wsUrl, stderr } или { error, early }.
 async function launch(bin, extraFlags, profile) {
-  const child = spawn(bin, [...FLAGS, ...extraFlags, `--user-data-dir=${profile}`, "about:blank"],
+  // chrome-headless-shell всегда headless сам по себе и не требует --headless=new.
+  const baseFlags = basename(bin).startsWith("chrome-headless-shell")
+    ? FLAGS.filter((flag) => flag !== "--headless=new")
+    : FLAGS;
+  const child = spawn(bin, [...baseFlags, ...extraFlags, `--user-data-dir=${profile}`, "about:blank"],
     { stdio: ["ignore", "ignore", "pipe"], detached: true });
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-3000); });
@@ -192,8 +162,9 @@ async function launch(bin, extraFlags, profile) {
     child.on("exit", (code, signal) => { exited = { code, signal }; done(); });
     child.on("error", (error) => { exited = { code: null, signal: null, error }; done(); });
   });
-  // Очистка знает о Chrome сразу после запуска: сбой на старте тоже завершает его до удаления профиля.
+  // Очистка знает о Chrome сразу после запуска, но не шлёт сигналы уже завершившемуся PID.
   cleanups.push(async () => {
+    if (exited) return;
     await killTree(child);
     await Promise.race([gone, sleep(5_000)]); // профиль удаляется только после выхода Chrome
   });
@@ -207,21 +178,25 @@ async function launch(bin, extraFlags, profile) {
     } catch {
       // Файла еще нет или Chrome его пишет (на Windows чтение дает EBUSY): ждем дальше.
     }
-    const [port, path] = text.split("\n");
-    if (port && path) return { child, gone, wsUrl: `ws://127.0.0.1:${port}${path}`, stderr: () => stderr };
+    const [port, path] = text.replace(/\r/g, "").split("\n");
+    if (/^\d+$/.test(port ?? "") && path?.startsWith("/")) {
+      return { child, gone, wsUrl: `ws://127.0.0.1:${port}${path}`, stderr: () => stderr };
+    }
     await sleep(40);
   }
   const early = Boolean(exited && !exited.error); // завершился сам, не успев открыть порт: признак отказа песочницы
   const why = exited ? `завершился сразу (код ${exited.code ?? exited.signal ?? exited.error?.message})` : "не открыл порт за 20 с";
-  await killTree(child);
-  await Promise.race([gone, sleep(3_000)]);
+  if (!exited) {
+    await killTree(child);
+    await Promise.race([gone, sleep(3_000)]);
+  }
   return { error: `Chrome ${why}${stderr.trim() ? `:\n${stderr.trim()}` : ""}`, early };
 }
 
 // Завершает Chrome вместе со вспомогательными процессами и ждет, пока это произойдет: до тех пор профиль занят.
 async function killTree(child) {
+  if (!child.pid) return;
   if (IS_WINDOWS) {
-    // Групп процессов нет: taskkill завершает дерево по идентификатору корня.
     await new Promise((done) => spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
       .on("error", done).on("exit", done));
     return;
@@ -257,7 +232,10 @@ class Cdp {
       }
     });
     socket.addEventListener("close", () => {
-      for (const call of this.pending.values()) call.reject(new Error(`${call.method}: соединение с Chrome закрыто`));
+      for (const call of this.pending.values()) {
+        clearTimeout(call.timer);
+        call.reject(new Error(`${call.method}: соединение с Chrome закрыто`));
+      }
       this.pending.clear();
     });
   }
@@ -265,13 +243,19 @@ class Cdp {
   static connect(url) {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
-      const timer = setTimeout(() => reject(new Error(`${url}: не подключиться за ${CALL_TIMEOUT / 1000} с`)), CALL_TIMEOUT);
+      const timer = setTimeout(() => {
+        try { socket.close(); } catch {}
+        reject(new Error(`${url}: не подключиться за ${CALL_TIMEOUT / 1000} с`));
+      }, CALL_TIMEOUT);
       socket.addEventListener("open", () => { clearTimeout(timer); resolve(new Cdp(socket)); });
       socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error(`${url}: ошибка соединения`)); });
     });
   }
 
   send(method, params = {}, sessionId) {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`${method}: соединение с Chrome закрыто`));
+    }
     const id = this.next++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -279,7 +263,13 @@ class Cdp {
         reject(new Error(`${method}: нет ответа за ${CALL_TIMEOUT / 1000} с`));
       }, CALL_TIMEOUT);
       this.pending.set(id, { resolve, reject, timer, method });
-      this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      try {
+        this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
@@ -301,19 +291,20 @@ async function waitFor(predicate, what, timeout = WAIT_TIMEOUT) {
 // --- Запуск ----------------------------------------------------------------------------------------
 
 const temp = mkdtempSync(join(tmpdir(), "playbook-smoke-"));
-// Профиль Chrome может оставаться занятым доли секунды после выхода процессов (на Windows это EBUSY): удаление с повторами.
-cleanups.push(() => rmSync(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+// Профиль Chrome может оставаться занятым доли секунды после выхода процессов (на Windows это EBUSY): асинхронное удаление с повторами.
+cleanups.push(() => rm(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
 
 const server = createServer((request, response) => {
   const path = (request.url ?? "").split("?")[0];
   if (request.method === "GET" && (path === "/" || path === "/index.html")) {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    response.end(readFileSync(pagePath));
+    response.end(pageBytes);
   } else {
     response.writeHead(404, { "content-type": "text/plain" });
     response.end("not found");
   }
 });
+server.on("error", (error) => abort(`локальный сервер: ${error.message}`));
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 cleanups.push(() => new Promise((done) => { server.close(done); server.closeAllConnections(); }));
 const origin = `http://127.0.0.1:${server.address().port}`;
@@ -323,8 +314,7 @@ let launched = await launch(bin, [], join(temp, "profile"));
 if (launched.error && !launched.early) die(launched.error);
 if (launched.error) {
   // Без песочницы: на машинах, где пользовательские пространства имен запрещены (контейнеры, запуск от root),
-  // Chrome с песочницей завершается сразу после запуска. Только в этом случае (не при таймауте и не при ошибке
-  // запуска файла) повтор без песочницы допустим: страница своя и статичная.
+  // Chrome с песочницей завершается сразу после запуска. Только в этом случае допустим повтор без песочницы.
   const retry = await launch(bin, ["--no-sandbox"], join(temp, "profile-no-sandbox"));
   if (retry.error) die(`${launched.error}\nповтор с --no-sandbox:\n${retry.error}`);
   console.error("smoke: Chrome с песочницей не стартовал, запущен с --no-sandbox");
@@ -395,7 +385,9 @@ await page("Page.addScriptToEvaluateOnNewDocument", { source: `window.__violatio
   document.addEventListener("securitypolicyviolation", (e) => window.__violations.push(e.violatedDirective + " " + (e.blockedURI || e.sample || "")), true);` });
 // Страница по адресу /?no-clipboard открывается без Clipboard API: он удален до выполнения ее скриптов, как в небезопасном контексте.
 await page("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.search === "?no-clipboard") delete Navigator.prototype.clipboard;` });
-await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+const setViewport = (width, height, mobile = false) =>
+  page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+await setViewport(1280, 1000, false);
 await page("Emulation.setFocusEmulationEnabled", { enabled: true });
 await page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
 const downloadDir = mkdtempSync(join(temp, "downloads-"));
@@ -431,25 +423,28 @@ async function click(selector, { scroll = true } = {}) {
   await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
 }
 
+async function pressKey(key, code = key, extra = {}) {
+  await page("Input.dispatchKeyEvent", { type: "keyDown", key, code, ...extra });
+  await page("Input.dispatchKeyEvent", { type: "keyUp", key, code, ...extra });
+}
+
 // Ввод в текстовое поле: щелчок, «выделить все» и вставка текста вместо выделенного (или Backspace для пустого).
 async function type(selector, text) {
   await click(selector);
-  await page("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", modifiers: 2, commands: ["selectAll"] });
-  await page("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", modifiers: 2 });
+  await pressKey("a", "KeyA", { modifiers: 2, commands: ["selectAll"] });
   if (text) {
     await page("Input.insertText", { text });
   } else {
-    await page("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, commands: ["deleteBackward"] });
-    await page("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+    await pressKey("Backspace", "Backspace", { windowsVirtualKeyCode: 8, commands: ["deleteBackward"] });
   }
 }
 
 const field = (scenario, i) => `#${scenario.id} .field[data-index="${i}"]`;
-const highlighted = (scenario) => ev(`[...document.querySelectorAll("#${scenario.id} .prompt .p")].map((el) => el.textContent)`);
-const shownText = (scenario) => ev(`document.querySelector("#${scenario.id} .prompt").textContent`);
+const highlighted = (scenario) => ev(`[...document.querySelectorAll(${show(`#${scenario.id} .prompt .p`)})].map((el) => el.textContent)`);
+const shownText = (scenario) => ev(`document.querySelector(${show(`#${scenario.id} .prompt`)}).textContent`);
 
 // Состояние элементов управления сценария, как в cases.json: options — индекс и ввод; chips — отмеченные.
-const readControls = (scenario) => ev(`[...document.querySelectorAll("#${scenario.id} .field[data-index]")].map((field) => {
+const readControls = (scenario) => ev(`[...document.querySelectorAll(${show(`#${scenario.id} .field[data-index]`)})].map((field) => {
   if (field.querySelector(".chips")) return { picked: [...field.querySelectorAll("input:checked")].map((i) => i.value) };
   const input = field.querySelector(".extra-input");
   return { index: Number(field.querySelector(".select-trigger").dataset.value), input: input ? input.value : "" };
@@ -457,7 +452,7 @@ const readControls = (scenario) => ev(`[...document.querySelectorAll("#${scenari
 
 async function openScenario(scenario) {
   await click(`.rail a[data-id="${scenario.id}"]`);
-  await waitFor(() => ev(`!document.getElementById("${scenario.id}").hidden`), `сценарий ${scenario.id} не показан`);
+  await waitFor(() => ev(`!document.getElementById(${show(scenario.id)}).hidden`), `сценарий ${scenario.id} не показан`);
 }
 
 async function choose(scenario, i, index) {
@@ -470,23 +465,42 @@ async function choose(scenario, i, index) {
 }
 
 // Приводит элементы управления к состояниям случая теми же действиями, что и пользователь.
+// Использует «Снять все / Выбрать все» для чипов, когда это экономит клики.
 async function applyStates(scenario, states) {
+  const controls = await readControls(scenario);
   for (const [i, param] of scenario.params.entries()) {
     const want = states[i];
-    let have = (await readControls(scenario))[i];
+    const have = controls[i];
     const f = field(scenario, i);
     if (param.choices) {
-      for (const [k, name] of param.choices.entries()) {
-        if (want.picked.includes(name) !== have.picked.includes(name)) await click(`${f} .chips > .chip:nth-child(${k + 1})`);
+      let current = new Set(have.picked);
+      const target = new Set(want.picked);
+      const all = param.choices;
+      const direct = all.filter((c) => current.has(c) !== target.has(c)).length;
+      const fromCleared = (current.size > 0 ? 1 : 0) + target.size;
+      const toAllToggles = current.size === 0 ? 1 : current.size === all.length ? 0 : 2;
+      const fromAll = toAllToggles + (all.length - target.size);
+      const toggleSel = `${f} [data-action="toggle-chips"]`;
+      if (fromCleared < direct && fromCleared <= fromAll) {
+        if (current.size > 0) { await click(toggleSel); current = new Set(); }
+      } else if (fromAll < direct) {
+        for (let t = 0; t < toAllToggles; t += 1) await click(toggleSel);
+        current = new Set(all);
+      }
+      for (const [k, name] of all.entries()) {
+        if (target.has(name) !== current.has(name)) await click(`${f} .chips > .chip:nth-child(${k + 1})`);
       }
       continue;
     }
     if (want.index !== have.index) {
       await choose(scenario, i, want.index);
-      have = (await readControls(scenario))[i];
+      have.index = want.index;
     }
     const option = param.option[want.index];
-    if (option.input !== undefined && want.input !== have.input) await type(`${f} .extra-input`, want.input);
+    if (option.input !== undefined && want.input !== have.input) {
+      await type(`${f} .extra-input`, want.input);
+      have.input = want.input;
+    }
   }
 }
 
@@ -497,16 +511,19 @@ const setClipboard = (text) => ev(`navigator.clipboard.writeText(${show(text)})`
 
 async function copy(scenario) {
   await setClipboard(SENTINEL);
-  // Прежние выделение и уведомления не должны скрыть запасной путь, сработавший при успешной записи.
-  await ev(`getSelection().removeAllRanges(); document.querySelectorAll(".toast").forEach((t) => t.remove())`);
+  // Чистим только непустое выделение (безусловный removeAllRanges() при сфокусированном <input> сбивает прокрутку Chrome
+  // перед mousedown) и убираем старые тосты, чтобы проверять свежий .toast.ok от текущего клика.
+  await ev(`if (!getSelection().isCollapsed) getSelection().removeAllRanges(); document.querySelectorAll(".toast").forEach((t) => t.remove())`);
   await click(`#${scenario.id} [data-action="copy"]`);
-  const text = await waitFor(async () => { const text = await clipboard(); return text !== SENTINEL && text; }, "буфер не изменился");
-  // Запись удалась: кнопка «Скопировано», выделения и подсказки про Ctrl+C нет (запасной путь молчит).
+  const text = await waitFor(async () => { const value = await clipboard(); return value !== SENTINEL && value; }, "буфер не изменился");
+  // Запись удалась: свежий .toast.ok, кнопка «Скопировано», выделения и подсказки про Ctrl+C нет.
+  const copyLabelSel = show(`#${scenario.id} [data-action="copy"] .btn-label`);
   const after = await waitFor(() => ev(`(() => {
-    const label = document.querySelector("#${scenario.id} [data-action='copy'] .btn-label").textContent;
-    if (label === "Скопировать промпт") return null;
+    const toastOk = document.querySelector(".toasts .toast.ok");
+    if (!toastOk) return null;
+    const label = document.querySelector(${copyLabelSel}).textContent;
     return { label, collapsed: getSelection().isCollapsed, hint: [...document.querySelectorAll(".toast.warn")].some((t) => t.textContent.includes("Ctrl+C")) };
-  })()`), "кнопка не показала результат копирования");
+  })()`), "кнопка или тост не показали результат копирования");
   const where = `${scenario.id} копирование`;
   ok(after.label === "Скопировано", where, `метка кнопки после успешной записи ${show(after.label)}`);
   ok(after.collapsed, where, "после успешной записи текст выделен");
@@ -517,16 +534,45 @@ async function copy(scenario) {
 async function download(scenario) {
   const before = downloads.length;
   await click(`#${scenario.id} [data-action="download"]`);
-  const item = await waitFor(
-    () => downloads.slice(before).find((d) => d.state === "completed"),
-    () => `скачивание не завершилось (события: ${show(downloads.slice(before).map((d) => ({ file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes })))}, файлы: ${show(readdirSync(downloadDir))})`,
-    DOWNLOAD_TIMEOUT,
-  );
-  // Скачивания страницы считаются по событиям браузера, а не по каталогу: Chrome на Windows иногда кладет туда
-  // свой служебный downloads.htm, который страница не скачивала.
-  const started = downloads.slice(before);
-  if (started.length !== 1) throw new Error(`скачиваний ${started.length}, ожидалось одно: ${show(started.map((d) => `${d.suggestedFilename} ← ${d.url}`))}`);
+  const diag = () => {
+    const items = downloads.slice(before).map((d) => ({
+      file: d.suggestedFilename, state: d.state, bytes: d.receivedBytes, total: d.totalBytes,
+    }));
+    return `события: ${show(items)}, файлы: ${show(readdirSync(downloadDir))}`;
+  };
+  let item;
+  try {
+    item = await waitFor(() => {
+      const slice = downloads.slice(before);
+      const canceled = slice.find((d) => d.state === "canceled");
+      if (canceled) throw new Error(`скачивание отменено браузером (${diag()})`);
+      return slice.find((d) => d.state === "completed");
+    }, () => `скачивание не завершилось (${diag()})`, DOWNLOAD_TIMEOUT);
+  } catch (error) {
+    for (const d of downloads.slice(before)) {
+      if (d.state !== "completed" && d.state !== "canceled" && d.guid) {
+        await cdp.send("Browser.cancelDownload", { guid: d.guid }).catch(() => {});
+      }
+    }
+    throw error;
+  }
+  const startedDownloads = downloads.slice(before);
+  if (startedDownloads.length !== 1) {
+    throw new Error(`скачиваний ${startedDownloads.length}, ожидалось одно: ${show(startedDownloads.map((d) => `${d.suggestedFilename} ← ${d.url}`))}`);
+  }
   return { name: item.suggestedFilename, text: readFileSync(join(downloadDir, item.guid), "utf8") };
+}
+
+// Нарушения CSP собираются по каждому документу: перед уходом со страницы они переносятся в общий список.
+const violations = [];
+const takeViolations = async () => violations.push(...await ev("window.__violations"));
+async function loadPage(path) {
+  await takeViolations();
+  const target = new URL(path, origin);
+  await page("Page.navigate", { url: target.href });
+  await waitFor(() => ev(`location.pathname === ${show(target.pathname)} && location.search === ${show(target.search)} && ` +
+    `location.hash === ${show(target.hash)} && document.readyState === "complete" && document.documentElement.classList.contains("js")`),
+  `страница ${path} не загрузилась`, 20_000);
 }
 
 // --- Проверки сценариев -----------------------------------------------------------------------------------
@@ -540,31 +586,80 @@ const data = JSON.parse(await ev(`document.getElementById("data").textContent`))
 const scenarios = data.scenarios;
 const sectionIds = await ev(`[...document.querySelectorAll(".scenario")].map((s) => s.id)`);
 ok(show(sectionIds) === show(scenarios.map((s) => s.id)), "страница", `разделы ${show(sectionIds)} не совпадают со сценариями данных`);
+checkScenarioCoverage(casesPath, loadedCases, scenarios.map((s) => s.id), die);
 
-// Состояния по умолчанию берутся из данных страницы; что они совпадают с показанным в начале, проверяют начальный текст
-// и текст после сброса.
 const normal = (state) => state.picked ? { picked: [...state.picked].sort() } : { index: state.index, input: state.input || "" };
 const defaultStates = (scenario) => scenario.defaults.map(normal);
 const isDefault = (scenario, states) => show(states.map(normal)) === show(defaultStates(scenario));
-const fileName = async (scenario) => `${await ev(`document.querySelector("#${scenario.id} h2 .num").textContent`)}-${scenario.id}.md`;
+const fileName = async (scenario) => `${await ev(`document.querySelector(${show(`#${scenario.id} h2 .num`)}).textContent`)}-${scenario.id}.md`;
 const typeable = (states) => states.every((s) => !/[\n\r]/.test(s.input ?? "")); // <input> не хранит переводы строк
 
+// Выбирает непустой контрастный случай (не по умолчанию и без MISSING) для проверки копирования/скачивания с изменениями.
+function pickContrast(scenario, own, base) {
+  if (!scenario.params.length) return base;
+  const defs = defaultStates(scenario);
+  const valid = own.filter((c) => typeable(c.states) && !c.expected.includes(data.missing) && !isDefault(scenario, c.states));
+  if (!valid.length) return null;
+  const score = (c) => c.states.reduce((sum, st, i) => {
+    const changed = show(normal(st)) !== show(defs[i]) ? 10 : 0;
+    const hasInput = st.input ? 100 : 0;
+    return sum + changed + hasInput;
+  }, 0);
+  return valid.reduce((best, cur) => score(cur) > score(best) ? cur : best);
+}
+
+// Компактная покрывающая выборка из cases.json для браузера (полный перебор 188/188 делает parity.mjs):
+// default, каждый вариант/ввод каждого параметра, 1 пробельная проба на сценарий со вводом, 4 формы чипов и контраст.
+function selectSmokeCases(scenario, own, base, contrast) {
+  const chosen = new Set();
+  const add = (item) => { if (item && typeable(item.states)) chosen.add(item); };
+  add(base);
+  const typeableOwn = own.filter((c) => typeable(c.states));
+  let addedSpaceProbe = false;
+  for (const [i, param] of scenario.params.entries()) {
+    if (param.choices) {
+      const shapes = [[], param.choices, param.choices.slice(1), param.choices.slice(0, 1)];
+      for (const shape of shapes) {
+        const key = show([...shape].sort());
+        add(typeableOwn.find((c) => show([...c.states[i].picked].sort()) === key));
+      }
+      continue;
+    }
+    for (const [idx, opt] of param.option.entries()) {
+      if (opt.input === undefined) {
+        add(typeableOwn.find((c) => c.states[i].index === idx));
+      } else {
+        add(typeableOwn.find((c) => c.states[i].index === idx && c.states[i].input === ""));
+        add(typeableOwn.find((c) => c.states[i].index === idx && c.states[i].input && !/[\u00a0\t\ufeff\x85\x1c]/.test(c.states[i].input)));
+        if (!addedSpaceProbe) {
+          const probe = typeableOwn.find((c) => c.states[i].index === idx && /[\u00a0\t\ufeff\x85\x1c]/.test(c.states[i].input ?? ""));
+          if (probe) { add(probe); addedSpaceProbe = true; }
+        }
+      }
+    }
+  }
+  add(contrast);
+  return own.filter((item) => chosen.has(item));
+}
+
 // Исходный HTML без выполнения скриптов: запасной вариант страницы без JS показывает тот же текст.
-// Политика страницы запрещает fetch, поэтому разбирается тот же файл, который отдал сервер.
 const staticTexts = await ev(`(() => {
-  const doc = new DOMParser().parseFromString(${show(readText(pagePath))}, "text/html");
+  const doc = new DOMParser().parseFromString(${show(pageHtml)}, "text/html");
   return Object.fromEntries([...doc.querySelectorAll(".scenario")].map((s) => [s.id, s.querySelector(".prompt").textContent]));
 })()`);
 const policy = await ev(`document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? ""`);
 ok(/default-src 'none'/.test(policy) && /script-src 'sha256-/.test(policy) && !/unsafe-/.test(policy), "страница", `нет политики CSP без небезопасных источников: ${show(policy)}`);
 
-let driven = 0, skipped = 0;
+let driven = 0;
+let totalDownloads = 0;
 for (const scenario of scenarios) {
   const where = `${scenario.id}`;
   try {
     const own = cases.filter((c) => c.id === scenario.id);
     const base = own.find((c) => c.states.length === scenario.params.length && isDefault(scenario, c.states));
     if (!ok(base, where, "в cases.json нет случая «все по умолчанию»")) continue;
+    const contrast = pickContrast(scenario, own, base);
+    if (!ok(contrast, where, "в cases.json нет непустого контрастного случая без MISSING")) continue;
     const expected = base.expected;
     const reset = scenario.params.length ? `#${scenario.id} [data-action="reset"]` : null;
 
@@ -574,63 +669,87 @@ for (const scenario of scenarios) {
     if (reset) ok(await ev(`document.querySelector(${show(reset)}).disabled`), where, "кнопка сброса не отключена при значениях по умолчанию");
     sameText(await copy(scenario), expected, where, "начальный текст в буфере");
     const file = await download(scenario);
+    totalDownloads += 1;
     const name = await fileName(scenario);
     ok(file.name === name, where, `имя скачанного файла ${show(file.name)}, ожидалось ${show(name)}`);
     sameText(file.text, expected, where, "скачанный текст при значениях по умолчанию");
 
-    // Все случаи, которые можно воспроизвести вводом: смена вариантов, ввод, чипы, сочетания.
-    for (const item of own) {
-      if (!typeable(item.states)) { skipped += 1; continue; }
+    // Покрывающая выборка из cases.json: все виджеты, варианты, формы чипов и пробельная нормализация.
+    const selected = selectSmokeCases(scenario, own, base, contrast);
+    for (const item of selected) {
       driven += 1;
       await applyStates(scenario, item.states);
       const label = `${where} ${show(item.states).slice(0, 160)}`;
       const shown = await shownText(scenario);
       sameText(shown, item.expected, label, "текст на странице");
-      // Подсвечены ровно строки параметров, подряд, в порядке параметров.
       const marked = await highlighted(scenario);
       ok(marked.length === scenario.params.length && marked.every((line, k) => line.startsWith(`- ${scenario.params[k].key}: `)) &&
         (!marked.length || shown.includes(marked.join("\n"))), label, `подсвечены не строки параметров: ${show(marked).slice(0, 200)}`);
-      if (!item.expected.includes(data.missing)) sameText(await copy(scenario), item.expected, label, "текст в буфере");
     }
 
-    // Пустое обязательное поле: копирование и скачивание заблокированы, поле подсвечено.
+    // Копирование и скачивание при изменённых значениях (ДО сброса): ровно показанный текст для всех 6 сценариев.
+    await applyStates(scenario, contrast.states);
+    const shownContrast = await shownText(scenario);
+    sameText(shownContrast, contrast.expected, where, "контрастный текст на странице");
+    sameText(await copy(scenario), shownContrast, where, "в буфере не тот текст, что показан (контраст)");
+    const changed = await download(scenario);
+    totalDownloads += 1;
+    sameText(changed.text, shownContrast, where, "в скачанном файле не тот текст, что показан (контраст)");
+    ok(changed.name === name, where, `имя файла ${show(changed.name)} при измененных значениях, ожидалось ${show(name)}`);
+
+    // Пустое и чисто пробельное обязательное поле: копирование и скачивание заблокированы, поле подсвечено.
+    let testedWhitespace = false;
     for (const [i, param] of scenario.params.entries()) {
       const index = param.option?.findIndex((o) => o.input !== undefined) ?? -1;
       if (index < 0) continue;
-      const blockedLabel = `${where} параметр «${param.key}»`;
-      await applyStates(scenario, defaultStates(scenario).map((s, k) => k === i ? { index, input: "" } : s));
-      await setClipboard(SENTINEL);
-      const filesBefore = downloads.length;
-      await click(`#${scenario.id} [data-action="copy"]`);
-      const marked = await ev(`(() => {
-        const field = document.querySelector(${show(field(scenario, i))}), input = field.querySelector(".extra-input");
-        return { invalid: input.getAttribute("aria-invalid"), hidden: input.hidden, note: !field.querySelector(".note").hidden,
-          focused: document.activeElement === input,
-          toast: [...document.querySelectorAll(".toast.warn")].some((t) => t.textContent.includes(${show(`Заполните поле «${param.key}»`)})) };
-      })()`);
-      // Рамка подсвечена цветом предупреждения (переход цвета длится доли секунды).
-      const warned = await waitFor(() => ev(`(() => {
-        const probe = Object.assign(document.createElement("i"), { style: "color: var(--warn)" });
-        document.body.append(probe);
-        const warn = getComputedStyle(probe).color;
-        probe.remove();
-        return getComputedStyle(document.querySelector(${show(`${field(scenario, i)} .extra-input`)})).borderTopColor === warn;
-      })()`), "рамка поля не окрасилась").catch(() => false);
-      ok(marked.invalid === "true" && !marked.hidden, blockedLabel, "пустое обязательное поле не помечено aria-invalid");
-      ok(marked.note, blockedLabel, "нет подсказки у пустого обязательного поля");
-      ok(marked.focused, blockedLabel, "фокус не переведен на пустое обязательное поле");
-      ok(marked.toast, blockedLabel, "нет уведомления о пустом поле");
-      ok(warned, blockedLabel, "рамка пустого обязательного поля не окрашена цветом предупреждения");
-      await click(`#${scenario.id} [data-action="download"]`);
-      await sleep(QUIET);
-      ok((await clipboard()) === SENTINEL, blockedLabel, "копирование не заблокировано: буфер изменился");
-      ok(downloads.length === filesBefore, blockedLabel, "скачивание не заблокировано: файл скачан");
+      const probes = testedWhitespace ? [""] : ["", " \u00a0\t\ufeff "];
+      testedWhitespace = true;
+      for (const badValue of probes) {
+        const blockedLabel = `${where} параметр «${param.key}» (${badValue ? "пробелы" : "пусто"})`;
+        await applyStates(scenario, defaultStates(scenario).map((s, k) => k === i ? { index, input: badValue } : s));
+        ok((await shownText(scenario)).includes(data.missing), blockedLabel, "нет метки MISSING при пустом/пробельном вводе");
+        await setClipboard(SENTINEL);
+        const filesBefore = downloads.length;
+        await click(`#${scenario.id} [data-action="copy"]`);
+        const marked = await ev(`(() => {
+          const field = document.querySelector(${show(field(scenario, i))}), input = field.querySelector(".extra-input");
+          return { invalid: input.getAttribute("aria-invalid"), hidden: input.hidden, note: !field.querySelector(".note").hidden,
+            focused: document.activeElement === input,
+            toast: [...document.querySelectorAll(".toast.warn")].some((t) => t.textContent.includes(${show(`Заполните поле «${param.key}»`)})) };
+        })()`);
+        const warned = await waitFor(() => ev(`(() => {
+          const probe = Object.assign(document.createElement("i"), { style: "color: var(--warn)" });
+          document.body.append(probe);
+          const warn = getComputedStyle(probe).color;
+          probe.remove();
+          return getComputedStyle(document.querySelector(${show(`${field(scenario, i)} .extra-input`)})).borderTopColor === warn;
+        })()`), "рамка поля не окрасилась").catch(() => false);
+        ok(marked.invalid === "true" && !marked.hidden, blockedLabel, "пустое обязательное поле не помечено aria-invalid");
+        ok(marked.note, blockedLabel, "нет подсказки у пустого обязательного поля");
+        ok(marked.focused, blockedLabel, "фокус не переведен на пустое обязательное поле");
+        ok(marked.toast, blockedLabel, "нет уведомления о пустом поле");
+        ok(warned, blockedLabel, "рамка пустого обязательного поля не окрашена цветом предупреждения");
+        await click(`#${scenario.id} [data-action="download"]`);
+        await sleep(QUIET);
+        ok((await clipboard()) === SENTINEL, blockedLabel, "копирование не заблокировано: буфер изменился");
+        ok(downloads.length === filesBefore, blockedLabel, "скачивание не заблокировано: файл скачан");
+      }
     }
 
-    // Сброс: умолчания, очищенный ввод, чипы в исходном состоянии, кнопка снова недоступна.
+    // Сброс: предусловие — все поля ввода заполнены (исключает тавтологию), затем сброс очищает ввод и чипы.
     if (reset) {
-      const last = own.filter((c) => typeable(c.states)).at(-1);
-      await applyStates(scenario, last.states);
+      const preReset = contrast.states.map((st, i) => {
+        const param = scenario.params[i];
+        const idx = param.option?.findIndex((o) => o.input !== undefined) ?? -1;
+        return idx >= 0 ? { index: idx, input: `сброс-${scenario.id}-${i}` } : st;
+      });
+      await applyStates(scenario, preReset);
+      const beforeReset = await readControls(scenario);
+      scenario.params.forEach((param, i) => {
+        if (param.option?.some((o) => o.input !== undefined)) {
+          ok(beforeReset[i].input !== "", where, `предусловие сброса: поле ввода «${param.key}» оказалось пустым до сброса`);
+        }
+      });
       ok(!(await ev(`document.querySelector(${show(reset)}).disabled`)), where, "кнопка сброса отключена при измененных значениях");
       await click(reset);
       sameText(await shownText(scenario), expected, where, "текст после сброса");
@@ -657,47 +776,152 @@ for (const scenario of scenarios) {
         await click(reset);
       }
     }
-
-    // Копирование и скачивание при измененных значениях: ровно показанный текст.
-    const contrast = own.filter((c) => typeable(c.states)).at(-1);
-    await applyStates(scenario, contrast.states);
-    const shownNow = await shownText(scenario);
-    if (!contrast.expected.includes(data.missing)) {
-      sameText(await copy(scenario), shownNow, where, "в буфере не тот текст, что показан");
-      const changed = await download(scenario);
-      sameText(changed.text, shownNow, where, "в скачанном файле не тот текст, что показан");
-      ok(changed.name === await fileName(scenario), where, `имя файла ${show(changed.name)} при измененных значениях, ожидалось ${show(await fileName(scenario))}`);
-    }
   } catch (error) {
     fault(where, `тест прерван: ${error.message}`);
   }
 }
 ok(driven > 0, "случаи", "не воспроизведено ни одного случая из cases.json");
 
-// --- Запасной путь копирования -------------------------------------------------------------------------------
+// --- Поведенческие проверки UI (TEST-15, регрессии UI-1..UI-4) -------------------------------------------------
 
-// Нарушения CSP собираются по каждому документу: перед уходом со страницы они переносятся в общий список.
-const violations = [];
-const takeViolations = async () => violations.push(...await ev("window.__violations"));
-const pressCopy = async () => {
-  await page("Input.dispatchKeyEvent", { type: "keyDown", key: "c", code: "KeyC", modifiers: 2, commands: ["copy"] });
-  await page("Input.dispatchKeyEvent", { type: "keyUp", key: "c", code: "KeyC", modifiers: 2 });
-};
-async function loadPage(path) {
+try {
+  // 1. toggle-chips, .field-count, .changed-pill, рассинхрон Reset (UI-1) и бейджи/автофокус/aria-invalid (UI-2)
+  const setup = scenarios.find((s) => s.id === "setup");
+  const audit = scenarios.find((s) => s.id === "audit");
+  if (setup && audit) {
+    await openScenario(setup);
+    const ciInputIdx = setup.params[0].option.findIndex((o) => o.input !== undefined);
+    await choose(setup, 0, ciInputIdx);
+    const afterOpen = await ev(`(() => {
+      const f = document.querySelector('#setup .field[data-index="0"]'), inp = f.querySelector(".extra-input");
+      return {
+        badge: !f.querySelector(".field-badge").hidden,
+        focused: document.activeElement === inp,
+        invalid: inp.getAttribute("aria-invalid"),
+        noteHidden: f.querySelector(".note").hidden,
+      };
+    })()`);
+    ok(afterOpen.badge, "UI бейджи", "нет бейджа «изменено» при смене параметра");
+    ok(afterOpen.focused, "UI автофокус", "фокус не перешёл в открывшееся поле ввода");
+    ok(afterOpen.invalid === "false" && afterOpen.noteHidden, "UI валидация", "aria-invalid/.note включились до ввода");
+    await type('#setup .field[data-index="0"] .extra-input', "test");
+    await choose(setup, 0, 0);
+    const caseA = await ev(`({
+      dirty: document.querySelector('#setup .field[data-index="0"]').dataset.dirty,
+      pillHidden: document.querySelector("#setup .changed-pill").hidden,
+      resetDisabled: document.querySelector('#setup [data-action="reset"]').disabled,
+    })`);
+    ok(caseA.dirty === "false" && caseA.pillHidden && caseA.resetDisabled, "UI-1 сброс ввода", `рассинхрон после возврата к default: ${show(caseA)}`);
+
+    await openScenario(audit);
+    const chipsIdx = audit.params.findIndex((p) => p.choices);
+    const totalChips = audit.params[chipsIdx].choices.length;
+    const chipToggle = `#audit .field[data-index="${chipsIdx}"] [data-action="toggle-chips"]`;
+    ok(await ev(`document.querySelector('#audit .field[data-index="${chipsIdx}"] .field-count').textContent`) === `${totalChips} из ${totalChips}`, "UI чипы", "неверный начальный счётчик чипов");
+    await click(chipToggle);
+    const caseB = await ev(`({
+      count: document.querySelector('#audit .field[data-index="${chipsIdx}"] .field-count').textContent,
+      toggle: document.querySelector(${show(chipToggle)}).textContent,
+      pill: document.querySelector("#audit .changed-pill").textContent,
+      resetDisabled: document.querySelector('#audit [data-action="reset"]').disabled,
+    })`);
+    ok(caseB.count === `0 из ${totalChips}` && caseB.toggle === "Выбрать все" && caseB.pill === "Изменено: 1" && !caseB.resetDisabled, "UI-1 чипы", `неверное состояние после «Снять все»: ${show(caseB)}`);
+    await click('#audit [data-action="reset"]');
+    ok(await ev(`document.querySelector('#audit .field[data-index="${chipsIdx}"] .field-count').textContent`) === `${totalChips} из ${totalChips}`, "UI чипы", "сброс не восстановил все чипы");
+  }
+
+  // 2. Клавиатурный комбобокс + hover→Escape→reopen (UI-4) + фокус Reset на h3 (UI-2)
+  if (setup) {
+    await openScenario(setup);
+    await ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').focus()`);
+    await pressKey("ArrowDown", "ArrowDown");
+    await waitFor(() => ev(`document.querySelector('#setup .field[data-index="0"] .listbox-pop').matches(":popover-open")`), "комбобокс не открылся с ArrowDown");
+    await pressKey("ArrowDown", "ArrowDown");
+    const activeDesc = await ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').getAttribute("aria-activedescendant")`);
+    ok(activeDesc === "setup-0-o1", "UI комбобокс", `aria-activedescendant=${show(activeDesc)}, ожидалось setup-0-o1`);
+    await pressKey("Enter", "Enter");
+    ok(await ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').dataset.value`) === "1", "UI комбобокс", "Enter не выбрал пункт 1");
+    // Hover на пункт 3 + Escape + повторное открытие: активный пункт должен сброситься к текущему (1).
+    await click('#setup .field[data-index="0"] .select-trigger');
+    await waitFor(() => ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').getAttribute("aria-expanded") === "true"`), "комбобокс не открылся");
+    await ev(`document.querySelector('#setup .field[data-index="0"] .option[data-value="3"]').dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", bubbles: true }))`);
+    await pressKey("Escape", "Escape", { windowsVirtualKeyCode: 27 });
+    await waitFor(() => ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').getAttribute("aria-expanded") === "false"`), "Escape не закрыл комбобокс");
+    await pressKey("ArrowDown", "ArrowDown", { windowsVirtualKeyCode: 40 });
+    await waitFor(() => ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').getAttribute("aria-expanded") === "true"`), "ArrowDown не открыл комбобокс повторно");
+    const reopened = await ev(`document.querySelector('#setup .field[data-index="0"] .select-trigger').getAttribute("aria-activedescendant")`);
+    ok(reopened === "setup-0-o1", "UI-4 комбобокс", `после hover+Escape активен ${show(reopened)}, ожидалось setup-0-o1`);
+    await pressKey("Escape", "Escape", { windowsVirtualKeyCode: 27 });
+    // Клавиатурный Reset переводит фокус на .params-head h3.
+    await ev(`document.querySelector('#setup [data-action="reset"]').focus()`);
+    await pressKey("Enter", "Enter", { windowsVirtualKeyCode: 13, text: "\r" });
+    ok(await ev(`document.activeElement === document.querySelector('#setup .params-head h3')`), "UI-2 фокус Reset", "фокус после Reset не перешёл на заголовок Параметры");
+  }
+
+  // 3. Ручной переключатель темы, сохранение после перезагрузки и восстановление двух theme-color в «Авто» (UI-2)
+  await click('[data-theme-set="dark"]');
+  ok(await ev(`document.documentElement.dataset.theme === "dark" && document.querySelector('[data-theme-set="dark"]').getAttribute("aria-pressed") === "true"`), "UI тема", "тёмная тема не включилась");
+  await loadPage("/");
+  ok(await ev(`document.documentElement.dataset.theme === "dark"`), "UI тема", "выбранная тема не сохранилась после перезагрузки");
+  await click('[data-theme-set="light"]');
+  ok(await ev(`document.documentElement.dataset.theme === "light"`), "UI тема", "светлая тема не включилась");
+  await click('[data-theme-set=""]');
+  const autoTheme = await ev(`({
+    theme: document.documentElement.dataset.theme ?? null,
+    metas: [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => m.getAttribute("content")),
+  })`);
+  ok(autoTheme.theme === null && autoTheme.metas.length === 2 && autoTheme.metas[0] !== autoTheme.metas[1], "UI-2 theme-color", `Авто не восстановил пару theme-color: ${show(autoTheme)}`);
+
+  // 4. #hash deep-link, skip #main (UI-1), .route, history.back() (UI-4) и невалидный хэш
+  await loadPage("/#execute");
+  ok(await ev(`!document.getElementById("execute").hidden && document.getElementById("setup").hidden`), "UI навигация", "deep-link #execute не открыл сценарий");
+  await ev(`document.querySelector(".skip").click()`);
+  const afterSkip = await ev(`({ execVisible: !document.getElementById("execute").hidden, activeId: document.activeElement?.id })`);
+  ok(afterSkip.execVisible && afterSkip.activeId === "main", "UI-1 skip #main", `skip-ссылка сломала сценарий или фокус: ${show(afterSkip)}`);
+  await click('.route a[href="#audit"]');
+  await waitFor(() => ev(`!document.getElementById("audit").hidden && location.hash === "#audit"`), "переход по .route #audit не сработал");
+  await ev(`history.back()`);
+  await waitFor(() => ev(`!document.getElementById("execute").hidden && location.hash === "#execute"`), "history.back() не вернул #execute");
   await takeViolations();
-  await page("Page.navigate", { url: `${origin}${path}` });
-  await waitFor(() => ev(`location.search === ${show(path.slice(1))} && document.readyState === "complete" && document.documentElement.classList.contains("js")`), `страница ${path} не загрузилась`, 20_000);
+  await page("Page.navigate", { url: "about:blank" });
+  await waitFor(() => ev(`location.href === "about:blank"`), "about:blank не открылся");
+  await page("Page.navigate", { url: `${origin}/#no-such-scenario` });
+  await waitFor(() => ev(`location.hash === "#no-such-scenario" && document.readyState === "complete" && document.documentElement.classList.contains("js")`), "страница /#no-such-scenario не загрузилась", 20_000);
+  ok(await ev(`!document.getElementById(${show(scenarios[0].id)}).hidden`), "UI навигация", "невалидный хэш не открыл первый сценарий");
+
+  // 5. Адаптивность: 375×812 (overflow + .listbox-pop.sheet), 320×568 (overflow), 568×320 (статичный .bar)
+  try {
+    await setViewport(375, 812, true);
+    ok(await ev(`document.documentElement.scrollWidth <= window.innerWidth`), "UI адаптивность 375px", "горизонтальный переполненный скролл на 375px");
+    await click(`#${scenarios[0].id} .field[data-index="0"] .select-trigger`);
+    await waitFor(() => ev(`document.querySelector('#${scenarios[0].id} .field[data-index="0"] .listbox-pop').classList.contains("sheet")`), "на 375px список не стал нижней шторкой .sheet");
+    await pressKey("Escape", "Escape");
+    await setViewport(320, 568, true);
+    ok(await ev(`document.documentElement.scrollWidth <= window.innerWidth`), "UI адаптивность 320px", "горизонтальный переполненный скролл на 320px");
+    await setViewport(568, 320, true);
+    ok(await ev(`getComputedStyle(document.querySelector('#${scenarios[0].id} .bar')).position === "static"`), "UI-2 landscape 568×320", ".bar остался sticky на низком экране 568×320");
+  } finally {
+    await setViewport(1280, 1000, false);
+  }
+} catch (error) {
+  fault("UI проверки", `тест прерван: ${error.message}`);
 }
 
+// --- Запасной путь копирования -------------------------------------------------------------------------------
+
+const pressCopy = async () => {
+  await pressKey("c", "KeyC", { modifiers: 2, commands: ["copy"] });
+};
+
 // Клик «Скопировать» там, где запись в буфер не удалась: текст выделен целиком, подсказка показана, исключений нет;
-// после этого Ctrl+C кладет в буфер ровно показанный текст. Читать буфер можно только со страницы с API: вызывает сам случай.
+// после этого Ctrl+C кладет в буфер ровно показанный текст.
 async function fallbackCopy(scenario, where) {
   const errors = pageErrors.length;
   await click(`#${scenario.id} [data-action="copy"]`);
   const state = await waitFor(() => ev(`(() => {
-    const label = document.querySelector("#${scenario.id} [data-action='copy'] .btn-label").textContent;
+    const label = document.querySelector(${show(`#${scenario.id} [data-action="copy"] .btn-label`)}).textContent;
     if (label !== "Выделено") return null;
-    return { selected: getSelection().toString(), shown: document.querySelector("#${scenario.id} .prompt").textContent,
+    return { selected: getSelection().toString(), shown: document.querySelector(${show(`#${scenario.id} .prompt`)}).textContent,
       hint: [...document.querySelectorAll(".toasts .toast.warn")].some((t) => t.textContent.includes("Ctrl+C")) };
   })()`), "после клика нет выделения и подсказки");
   ok(state.hint, where, "нет подсказки про Ctrl+C в области уведомлений");
@@ -710,7 +934,7 @@ async function fallbackCopy(scenario, where) {
 try {
   const scenario = scenarios[0];
   await openScenario(scenario);
-  await applyStates(scenario, defaultStates(scenario)); // прежние проверки могли оставить пустое обязательное поле
+  await applyStates(scenario, defaultStates(scenario));
   // Запись отклонена: Clipboard API есть, но writeText отвергает вызов (запрет разрешения).
   await setClipboard(SENTINEL);
   await ev(`navigator.clipboard.writeText = () => Promise.reject(new DOMException("denied", "NotAllowedError"))`);
@@ -724,11 +948,15 @@ try {
 
   // Clipboard API нет совсем.
   await setClipboard(SENTINEL);
+  let bare;
   await loadPage("/?no-clipboard");
-  ok(await ev(`navigator.clipboard === undefined`), "копирование без Clipboard API", "в странице остался navigator.clipboard");
-  await openScenario(scenario);
-  const bare = await fallbackCopy(scenario, "копирование без Clipboard API");
-  await loadPage("/");
+  try {
+    ok(await ev(`navigator.clipboard === undefined`), "копирование без Clipboard API", "в странице остался navigator.clipboard");
+    await openScenario(scenario);
+    bare = await fallbackCopy(scenario, "копирование без Clipboard API");
+  } finally {
+    await loadPage("/");
+  }
   sameText(await waitFor(async () => { const text = await clipboard(); return text !== SENTINEL && text; }, "Ctrl+C не изменил буфер"), bare, "копирование без Clipboard API", "Ctrl+C после выделения: в буфере не показанный текст");
 } catch (error) {
   fault("запасной путь копирования", `тест прерван: ${error.message}`);
@@ -745,9 +973,8 @@ try {
   const where = `предел длины ${scenario.id}`;
   const input = `${field(scenario, i)} .extra-input`;
   const reset = `#${scenario.id} [data-action="reset"]`;
-  // Счетчик: пометка, текст с пределом и цвета предупреждения; цвета палитры читаются из переменных CSS темы.
   const counter = () => ev(`(() => {
-    const meta = document.querySelector("#${scenario.id} .meta");
+    const meta = document.querySelector(${show(`#${scenario.id} .meta`)});
     const probe = Object.assign(document.createElement("i"), { style: "color: var(--warn); background-color: var(--warn-wash)" });
     document.body.append(probe);
     const want = getComputedStyle(probe);
@@ -755,7 +982,6 @@ try {
     probe.remove();
     return result;
   })()`);
-  // Объявления считаются событиями, а не по тостам в DOM: тост живет несколько секунд и переживает фазы теста.
   await ev(`window.__notices = 0;
     new MutationObserver((records) => records.forEach((r) => r.addedNodes.forEach((n) => {
       if (n.classList?.contains("warn") && n.textContent.includes("длиннее")) window.__notices += 1;
@@ -782,7 +1008,6 @@ try {
   await choose(scenario, i, index);
   for (const scheme of ["light", "dark"]) {
     await page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }, { name: "prefers-color-scheme", value: scheme }] });
-    // Светлая фаза пересекает предел (одно объявление); в темной текст остается сверх предела (объявлений нет).
     let long;
     await announced(scheme, scheme === "light" ? 1 : 0, async () => { long = await exceed(scheme === "dark" ? 1 : 0); });
     ok(digits(long.text).endsWith(String(limit)), `${where} (${scheme})`, `в пометке нет предела ${limit}: ${show(long.text)}`);
@@ -791,17 +1016,15 @@ try {
   }
   await page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   ok(await ev(`document.querySelector(".toasts").matches('[role="status"][aria-live="polite"]')`), where, "область уведомлений не объявляется для чтения с экрана");
-  // Копирование и скачивание не заблокированы.
   const longText = await shownText(scenario);
   sameText(await copy(scenario), longText, where, "в буфере не тот текст, что показан, при превышении");
   sameText((await download(scenario)).text, longText, where, "в файле не тот текст, что показан, при превышении");
-  // Возврат в пределы снимает пометку и не объявляется; новое превышение объявляется снова.
+  totalDownloads += 1;
   let short;
   await announced("возврат в предел", 0, async () => { short = await within(); });
   ok(!/больше/.test(short.text) && !short.tinted, where, `в пределах счетчик похож на пометку: ${show(short.text)}`);
   ok((await shownText(scenario)).length <= limit, where, "текст в пределах длиннее предела");
   await announced("повторное превышение", 1, () => exceed(2));
-  // То же после сброса: он возвращает в предел, а следующее превышение снова объявляется.
   await announced("сброс", 0, async () => {
     await click(reset);
     await waitFor(async () => !(await counter()).over, "пометка осталась после сброса");
@@ -814,6 +1037,7 @@ try {
 }
 await takeViolations();
 
+ok(totalDownloads === scenarios.length * 2 + 1, "скачивания", `выполнено ${totalDownloads} скачиваний, ожидалось ${scenarios.length * 2 + 1}`);
 ok(externalRequests.length === 0, "сеть", `внешние запросы со страницы:\n    ${externalRequests.join("\n    ")}`);
 ok(violations.length === 0, "CSP", `нарушения политики страницы:\n    ${violations.join("\n    ")}`);
 ok(pageErrors.length === 0, "консоль", `ошибки на странице:\n    ${pageErrors.join("\n    ")}`);
@@ -823,9 +1047,11 @@ if (failures.length) {
   console.error(`smoke: ПРОВАЛ, ${failures.length} из ${checks} проверок:`);
   for (const message of failures.slice(0, SHOWN)) console.error(`  ${message}`);
   if (failures.length > SHOWN) console.error(`  ... и еще ${failures.length - SHOWN}`);
+  const tail = chromeStderr().trim();
+  if (tail) console.error(`smoke: stderr Chrome:\n${tail}`);
   console.error(`smoke: ${seconds} с`);
   finish(1);
 } else {
-  console.log(`smoke: страница работает: проверок ${checks}, сценариев ${scenarios.length}, случаев воспроизведено ${driven} (пропущено с переводом строки во вводе: ${skipped}), ${seconds} с`);
+  console.log(`smoke: страница работает: проверок ${checks}, сценариев ${scenarios.length}, случаев воспроизведено ${driven} из ${cases.length}, скачиваний ${totalDownloads}, ${seconds} с`);
   finish(0);
 }
