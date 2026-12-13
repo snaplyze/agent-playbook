@@ -22,6 +22,7 @@ import base64
 import functools
 import hashlib
 import html
+from html.parser import HTMLParser
 import itertools
 import json
 import math
@@ -101,6 +102,15 @@ def read(path):
         fail(f"{path.relative_to(ROOT)}: файл не в UTF-8")
     except OSError as error:
         fail(f"{path.relative_to(ROOT)}: {error.strerror or error}")
+
+
+def write(path, text):
+    """Записывает текст в UTF-8 с LF, создавая родительский каталог; ошибка записи — fail, а не трассировка."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    except OSError as error:
+        fail(f"{path}: {error.strerror or error}")
 
 
 # --- Модель: сценарии, параметры, сборка текста -------------------------------------------------
@@ -341,7 +351,8 @@ def contrast_state(param, index):
 def variant_states(scenario):
     """Наборы состояний параметров сценария:
     1) все по умолчанию; 2) каждый вариант каждого параметра при остальных по умолчанию (с вводом и пробельными
-    символами); 3) полный перебор сочетаний, если их не больше FULL_LIMIT; 4) все параметры не по умолчанию сразу."""
+    символами); 3) полный перебор сочетаний, если их не больше FULL_LIMIT; 4) все параметры не по умолчанию сразу
+    и худшее по длине сочетание вариантов (чтобы предел PROMPT_LIMIT проверялся и при >FULL_LIMIT сочетаний)."""
     params = scenario["params"]
     defaults = [default_state(param) for param in params]
     states = [defaults]
@@ -352,6 +363,8 @@ def variant_states(scenario):
         if math.prod(len(c) for c in combos) <= FULL_LIMIT:
             states += [list(combo) for combo in itertools.product(*combos)]
         states.append([contrast_state(param, i) for i, param in enumerate(params)])
+        states.append([max(variants, key=lambda st, p=param: len(param_text(p, st)))
+                       for param, variants in zip(params, combos)])
     unique = {json.dumps(s, ensure_ascii=False, sort_keys=True): s for s in states}
     return list(unique.values())
 
@@ -482,13 +495,14 @@ def render_readme(text, tables):
 
 MARK = re.compile(r"@([A-Z_]+)@")  # метка страницы (fill) и то, что похоже на нее в src/
 LABEL = re.compile(r"\{[a-zа-яё_]+\}|\{\{|\}\}", re.I)  # незаполненная метка в собранном тексте
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+FENCE = re.compile(r" {0,3}(?:(`{3,})[^`]*$|(~{3,}))")
 INLINE_CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 INLINE_LINK = re.compile(r"\]\(\s*(?:<([^>\n]*)>|((?:[^()\s]|\([^()\s]*\))*))")
 REF_DEFINITION = re.compile(r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(?:<([^>\n]*)>|(\S+))", re.M)
 REF_USE = re.compile(r"\[(?!\^)([^\]\n]+)\]\[([^\]\n]*)\]")
-HTML_LINK = re.compile(r"""<(?:img\b[^>]*?\bsrc|a\b[^>]*?\bhref)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
-HTML_ANCHOR = re.compile(r"""<\w+\b[^>]*?\b(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')""", re.I)
+HTML_LINK = re.compile(r"""<(?:img\b[^>]*?(?<![\w-])src|a\b[^>]*?(?<![\w-])href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
+HTML_SRCSET = re.compile(r"""<(?:source|img)\b[^>]*?(?<![\w-])srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
+HTML_ANCHOR = re.compile(r"""<\w+\b[^>]*?(?<![\w-])(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')""", re.I)
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.M)
 CROSS_REF = re.compile(r"(?<!\w)(правил(?:о|а|у|ом|е|ам|ами|ах)?|шаг(?:а|у|ом|е|и|ов|ам|ами|ах)?)\s+"
                        r"(\d+(?:\s*(?:,|и|или|–|—|-)\s*\d+)*)", re.I)
@@ -525,7 +539,7 @@ def strip_code(text):
         if fence is None and not indented:
             opening = FENCE.match(line)
             if opening:
-                fence = opening.group(1)
+                fence = opening.group(1) or opening.group(2)
                 line = " " * len(line)
             elif blank and re.match(r"^(?: {4}|\t)", line):
                 indented = True
@@ -596,6 +610,12 @@ def check_links(files, errors):
         targets = [(m.start(), m.group(1) if m.group(1) is not None else m.group(2)) for m in INLINE_LINK.finditer(body)]
         targets += [(m.start(), m.group(2) if m.group(2) is not None else m.group(3)) for m in REF_DEFINITION.finditer(body)]
         targets += [(m.start(), next(g for g in m.groups() if g is not None)) for m in HTML_LINK.finditer(body)]
+        for m in HTML_SRCSET.finditer(body):
+            raw = next(g for g in m.groups() if g is not None)
+            for candidate in raw.split(","):
+                parts = candidate.strip().split()
+                if parts:
+                    targets.append((m.start(), parts[0]))
         for offset, target in sorted(targets):
             reason = problem(doc, target)
             if reason:
@@ -626,8 +646,8 @@ def strings(value, path=""):
 def check_numbers(scenarios, rules, errors):
     """«Правило N» и «шаг N» ссылаются на существующий пункт: правила — нумерованный список src/rules.md; шаги — списки
     сценария, к которому относится текст. Общие правила попадают в каждый сценарий, поэтому шаг из них должен быть везде."""
-    rule_numbers = numbered(rules)
-    steps = {s["file"]: numbered(s["source"]) for s in scenarios}
+    rule_numbers = numbered(strip_code(rules))
+    steps = {s["file"]: numbered(strip_code(s["source"])) for s in scenarios}
 
     def verify(place, text, files):
         for match in CROSS_REF.finditer(text):
@@ -636,7 +656,14 @@ def check_numbers(scenarios, rules, errors):
             for token in re.findall(r"\d+|[–—-]", match.group(2)):  # «4 и 5», «4, 5», «4–6»
                 if token.isdigit():
                     value = int(token)
-                    numbers += range(previous + 1, value + 1) if dash else [value]
+                    if dash:
+                        if value <= previous:
+                            errors.append(f"{place(match)}: «{match.group(0)}» — неверный диапазон {previous}–{value}")
+                            numbers.append(value)
+                        else:
+                            numbers += range(previous + 1, value + 1)
+                    else:
+                        numbers.append(value)
                     previous, dash = value, False
                 else:
                     dash = True
@@ -655,7 +682,7 @@ def check_numbers(scenarios, rules, errors):
 
 
 def check_code(errors):
-    """Самопроверка: примеры в indented- и fenced-коде не считаются ссылками и шагами."""
+    """Самопроверка валидаторов: strip_code, check_links, check_numbers, variant_states (>FULL_LIMIT) и CSP."""
     if "missing.md" in strip_code("    [битая](missing.md)"):
         errors.append("CODE: indented-ссылка не убрана")
     link_errors = []
@@ -668,6 +695,65 @@ def check_code(errors):
     check_numbers([{"file": "probe.md", "source": "```\nшаг 99\n```\n"}], "", step_errors)
     if step_errors:
         errors.append(f"CODE: fenced-шаг дал ошибку: {step_errors[0]}")
+    # CommonMark §4.5: строчный ```foo``` не должен открывать незакрытый fenced-блок.
+    inline_fence_errors = []
+    check_links({"docs/probe.md": "```foo```\n[битая](missing.md)\n"}, inline_fence_errors)
+    if not inline_fence_errors:
+        errors.append("CODE: строчный ```foo``` заглушил проверку ссылок ниже")
+    # check_links: <source srcset> проверяется, а data-href/data-src/data-id игнорируются.
+    srcset_errors = []
+    check_links({"docs/probe.md": '<picture><source srcset="missing.svg 1x, missing2.svg 2x"></picture>\n'}, srcset_errors)
+    if len(srcset_errors) != 2:
+        errors.append(f"CODE: <source srcset> дал {len(srcset_errors)} ошибок вместо 2")
+    data_attr_errors = []
+    check_links({"docs/probe.md": '<a data-href="missing.md" href="#ok">x</a><img data-src="missing.png" alt=""><div data-id="fake" id="ok"></div>\n'}, data_attr_errors)
+    if data_attr_errors:
+        errors.append(f"CODE: data-атрибуты ложно распознаны как ссылки/якоря: {data_attr_errors[0]}")
+    if "fake" in anchors('<div data-id="fake" id="ok"></div>'):
+        errors.append("CODE: data-id попал в anchors()")
+    # check_numbers: нумерация в код-блоках не считается правилом/шагом, перевёрнутый диапазон — ошибка.
+    code_num_errors = []
+    check_numbers([{"file": "probe.md", "source": "```\n1. ложный шаг\n```\nСм. шаг 1.\n"}], "```\n1. ложное правило\n```\nСм. правило 1.\n", code_num_errors)
+    if len(code_num_errors) < 2:
+        errors.append(f"CODE: нумерация внутри код-блока не отсеяна ({code_num_errors})")
+    rev_errors = []
+    check_numbers([{"file": "probe.md", "source": "1. Первый\n2. Второй\nСм. шаги 2–0.\n"}], "", rev_errors)
+    if not any("неверный диапазон" in e for e in rev_errors):
+        errors.append("CODE: перевёрнутый диапазон «шаги 2–0» не пойман")
+    # variant_states при >FULL_LIMIT сочетаний включает точный максимум длины (даже если самый длинный не последний).
+    big_params = [
+        {"key": f"P{i}", "option": [
+            {"label": "a", "line": "x"},
+            {"label": "b", "line": "L" * 40},
+            {"label": "c", "line": "y"},
+            {"label": "d", "line": "z"},
+            {"label": "e", "line": "w"},
+        ]} for i in range(3)
+    ]
+    big_scenario = {"text": f"{PARAMS}\n", "params": big_params}
+    big_states = variant_states(big_scenario)
+    if max(len(assemble(big_scenario, st)) for st in big_states) < 120:
+        errors.append("CODE: variant_states при >FULL_LIMIT не включил худший по длине вариант")
+    # CSP (HTMLParser): регистронезависимость, комментарии игнорируются, src/type отвергаются.
+    try:
+        csp_upper = build_csp("<STYLE>body{}</STYLE><!-- <script>evil()</script> --><SCRIPT>1</SCRIPT>")
+        expected_s = f"'sha256-{base64.b64encode(hashlib.sha256(b'1').digest()).decode()}'"
+        expected_c = f"'sha256-{base64.b64encode(hashlib.sha256(b'body{}').digest()).decode()}'"
+        if f"script-src {expected_s}" not in csp_upper or f"style-src {expected_c}" not in csp_upper:
+            errors.append(f"CODE: build_csp неверно обработал верхний регистр или комментарий: {csp_upper}")
+    except ValueError as err:
+        errors.append(f"CODE: build_csp упал на валидном HTML в верхнем регистре: {err}")
+    for bad_html, label in (
+        ('<script SRC="a.js"></script>', "SRC в верхнем регистре"),
+        ('<script type="application/json" src="a.json">{}</script>', "JSON-скрипт с src"),
+        ('<script TYPE="module">1</script>', "script с TYPE"),
+        ('<style TYPE="text/css">a{}</style>', "style с TYPE"),
+    ):
+        try:
+            build_csp(bad_html)
+            errors.append(f"CODE: build_csp пропустил {label}")
+        except ValueError:
+            pass
 
 
 def describe(states):
@@ -698,7 +784,9 @@ def check(scenarios, rules, built, variants, files, readme, current_readme):
             errors.append(f"FORBIDDEN: «{sample}» должно {'запрещаться' if forbidden else 'проходить'}")
     # Предел длины и метки: по умолчанию и на всех вариантах, одна строка на сценарий и причину.
     for s, text in zip(scenarios, built):
-        texts = [(None, text)] + [(states, t) for v, states, t in variants if v is s]
+        texts = [(states, t) for v, states, t in variants if v is s]
+        if not any(t == text for _, t in texts):
+            texts.insert(0, (None, text))
         long = [(len(t), states) for states, t in texts if len(t) > PROMPT_LIMIT]
         if long:
             size, states = max(long, key=lambda item: item[0])
@@ -868,20 +956,65 @@ def theme_colors(css):
     return colors[0][1], colors[1][1]
 
 
+class _CspParser(HTMLParser):
+    """Собирает встроенные <script> и <style> для CSP: игнорирует HTML-комментарии, проверяет регистронезависимо."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.hashes = {"script": [], "style": []}
+        self.active = None
+        self.buf = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in ("script", "style"):
+            return
+        names = {name for name, _ in attrs}
+        types = [val for name, val in attrs if name == "type"]
+        if "src" in names:
+            raise ValueError(f"page.html: <{tag}> с атрибутом src не поддерживается политикой CSP")
+        if tag == "style":
+            if "type" in names:
+                raise ValueError("page.html: <style> с атрибутом type не поддерживается политикой CSP")
+            self.active, self.buf = "style", []
+            return
+        if "type" in names:
+            if len(types) == 1 and (types[0] or "").strip().lower() == "application/json":
+                return
+            raise ValueError(f"page.html: <script> с type={types!r} не поддерживается политикой CSP")
+        self.active, self.buf = "script", []
+
+    def handle_data(self, data):
+        if self.active:
+            self.buf.append(data)
+
+    def handle_endtag(self, tag):
+        if self.active == tag:
+            digest = base64.b64encode(hashlib.sha256("".join(self.buf).encode()).digest()).decode()
+            token = f"'sha256-{digest}'"
+            if token not in self.hashes[tag]:
+                self.hashes[tag].append(token)
+            self.active, self.buf = None, []
+
+
+def build_csp(page):
+    """Строит строку CSP по итоговому HTML; бросает ValueError при недопустимых тегах."""
+    parser = _CspParser()
+    parser.feed(page)
+    parser.close()
+    if parser.active is not None:
+        raise ValueError(f"page.html: незакрытый тег <{parser.active}>")
+    parts = ["default-src 'none'"]
+    parts += [f"{tag}-src {' '.join(items)}" for tag, items in parser.hashes.items() if items]
+    return "; ".join(parts + ["img-src data:", "base-uri 'none'", "form-action 'none'"])
+
+
 def content_security_policy(page):
     """Политика для <meta>: хеш sha256 каждого встроенного исполняемого скрипта и стиля по итоговому тексту страницы;
     скрипт с src и скрипты других типов, кроме данных JSON, не поддерживаются."""
-    hashes = {"script": [], "style": []}
-    for tag, attrs, code in re.findall(r"<(script|style)\b([^>]*)>(.*?)</\1>", page, re.S | re.I):
-        if tag == "script" and 'type="application/json"' in attrs:
-            continue
-        if re.search(r"\b(?:src|type)\s*=", attrs):
-            fail(f"page.html: <{tag}{attrs}> не поддерживается политикой: нужен встроенный {tag} без src и type")
-        digest = base64.b64encode(hashlib.sha256(code.encode()).digest()).decode()
-        hashes[tag].append(f"'sha256-{digest}'")
-    parts = ["default-src 'none'"]
-    parts += [f"{tag}-src {' '.join(items)}" for tag, items in hashes.items() if items]
-    return "; ".join(parts + ["img-src data:", "base-uri 'none'", "form-action 'none'"])
+    try:
+        return build_csp(page)
+    except ValueError as error:
+        fail(str(error))
 
 
 def render_site(scenarios, built):
@@ -914,8 +1047,7 @@ def render_site(scenarios, built):
 
 
 def build_site(page, out):
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "index.html").write_text(page, encoding="utf-8", newline="\n")
+    write(out / "index.html", page)
     print(f"{out / 'index.html'}: {len(page.encode())} байт")
 
 
@@ -945,13 +1077,13 @@ def main():
         for stale in set(PROMPTS.glob("*.md")) - {PROMPTS / s["file"] for s in scenarios}:
             stale.unlink()
         for s, text in zip(scenarios, built):
-            (PROMPTS / s["file"]).write_text(text, encoding="utf-8", newline="\n")
-        README.write_text(readme, encoding="utf-8", newline="\n")
+            write(PROMPTS / s["file"], text)
+        write(README, readme)
         print(f"собрано: {len(built)} промптов, таблицы README")
     if args.site:
         build_site(page, args.site)
     if args.parity_cases:
-        args.parity_cases.write_text(json.dumps(parity_cases(variants), ensure_ascii=False), encoding="utf-8", newline="\n")
+        write(args.parity_cases, json.dumps(parity_cases(variants), ensure_ascii=False))
         print(f"{args.parity_cases}: случаев {len(variants)}")
 
 
