@@ -61,8 +61,8 @@ jobs:
         env:
           NODE_VERSION: "v24.24.0"
           NODE_SHA256: "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
-          CHROME_VERSION: "159.0.8154.59"
-          CHROME_SHA256: "175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693"
+          CHROME_VERSION: "159.0.8154.112"
+          CHROME_SHA256: "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802"
         run: |
           set -euo pipefail
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/agent-playbook-ci"
