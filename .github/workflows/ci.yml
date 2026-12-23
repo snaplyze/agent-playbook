@@ -141,12 +141,28 @@ jobs:
       - run: node scripts/parity.mjs "$RUNNER_TEMP/site/index.html" "$RUNNER_TEMP/cases.json"
       - run: node scripts/smoke.mjs "$RUNNER_TEMP/site/index.html" "$RUNNER_TEMP/cases.json"
 
-  deploy:
+  upload-pages:
     if: github.ref == 'refs/heads/main'
     needs: check
-    # Только main доходит сюда, поэтому workflow и код доверенные. Деплой — операция GitHub Pages,
-    # ей не нужны возможности self-hosted; детерминированная сборка index.html здесь убирает лишнюю
-    # загрузку upload-pages-artifact/upload-artifact в Set up job каждого PR.
+    # Только main доходит сюда, поэтому workflow и код доверенные. Детерминированная сборка index.html
+    # и загрузка артефакта вынесены в отдельное задание: отделение upload от deploy-pages даёт
+    # артефакту время стать видимым для deploy-pages (гонка actions/deploy-pages#451).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/build.py --check --site "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: upload-pages
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Один Pages-деплой за раз: новый не отменяет уже начатую публикацию.
@@ -159,14 +175,16 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: python3 scripts/build.py --check --site "$RUNNER_TEMP/site"
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: ${{ runner.temp }}/site
+      - name: Wait for GitHub Pages artifact visibility
+        run: sleep 10
       - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        continue-on-error: true
+      - name: Wait before deploy retry
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 15
+      - id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
