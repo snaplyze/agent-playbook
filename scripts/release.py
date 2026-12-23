@@ -22,14 +22,15 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROMPTS = ROOT / "prompts"
 REPO = "snaplyze/agent-playbook"
 PAGES_URL = "https://snaplyze.github.io/agent-playbook/"
 
@@ -84,15 +85,15 @@ def validate_title(title):
     return None
 
 
-def git(*args):
-    proc = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+def git(*args, cwd=ROOT):
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         fail(f"git {' '.join(args)}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
     return proc.stdout
 
 
-def latest_tag(ref="HEAD"):
-    out = git("tag", "--merged", ref, "--list", "v*.*.*", "--sort=-v:refname")
+def latest_tag(ref="HEAD", root=ROOT):
+    out = git("tag", "--merged", ref, "--list", "v*.*.*", "--sort=-v:refname", cwd=root)
     for line in out.splitlines():
         tag = line.strip()
         if parse_semver(tag):
@@ -100,8 +101,8 @@ def latest_tag(ref="HEAD"):
     return None
 
 
-def tag_exists(tag):
-    proc = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=ROOT, capture_output=True, text=True)
+def tag_exists(tag, root=ROOT):
+    proc = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=root, capture_output=True, text=True)
     return proc.returncode == 0
 
 
@@ -146,10 +147,10 @@ def parse_commit(sha, subject, body, files):
     }
 
 
-def collect_commits(prev_tag, ref="HEAD"):
+def collect_commits(prev_tag, ref="HEAD", root=ROOT):
     rev_range = f"{prev_tag}..{ref}" if prev_tag else ref
     # Разделители \x1e (запись) и \x1f (поля): устойчивы к переносам строк и кавычкам в теле коммитов.
-    raw = git("log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%s%x1f%b%x1f", rev_range)
+    raw = git("log", "--first-parent", "--name-only", "--format=%x1e%H%x1f%s%x1f%b%x1f", rev_range, cwd=root)
     commits = []
     for chunk in raw.split("\x1e"):
         if not chunk.strip():
@@ -181,6 +182,23 @@ def next_version(prev_tag, commits, explicit=None):
     if any(c["type"] == "feat" for c in commits):
         return f"v{major}.{minor + 1}.0"
     return f"v{major}.{minor}.{patch + 1}"
+
+
+def plan_release(ref="HEAD", explicit=None, highlights="", milestone="", root=ROOT):
+    prev = latest_tag(ref, root=root)
+    commits = collect_commits(prev, ref, root=root)
+    version = next_version(prev, commits, explicit=explicit)
+    has_changes = bool(commits)
+    if has_changes and tag_exists(version, root=root):
+        fail(f"тег {version} уже существует; укажите более новую версию или оставьте --version пустым")
+    notes = render_notes(version, prev, commits, highlights=highlights, milestone=milestone) if has_changes else ""
+    return {
+        "version": version,
+        "prev_tag": prev or "",
+        "commit_count": len(commits),
+        "has_changes": has_changes,
+        "notes": notes,
+    }
 
 
 def categorize(commit):
@@ -280,24 +298,25 @@ def render_notes(version, prev_tag, commits, highlights="", milestone=""):
     return "\n\n".join(sections) + "\n"
 
 
-def build_package(version, out_dir):
+def build_package(version, out_dir, root=ROOT):
     """Собирает детерминированный tar.gz с prompts/*.md, README.md, LICENSE и файл SHA256SUMS."""
     if not parse_semver(version):
         fail(f"некорректная версия {version!r}: ожидается vMAJOR.MINOR.PATCH")
+    root = Path(root)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     prefix = f"agent-playbook-prompts-{version}"
     archive_path = out / f"{prefix}.tar.gz"
-    files = sorted(PROMPTS.glob("*.md")) + [ROOT / "README.md", ROOT / "LICENSE"]
+    files = sorted((root / "prompts").glob("*.md")) + [root / "README.md", root / "LICENSE"]
     missing = [p for p in files if not p.is_file()]
     if missing:
-        fail(f"нет файлов для упаковки: {', '.join(str(p.relative_to(ROOT)) for p in missing)}")
+        fail(f"нет файлов для упаковки: {', '.join(str(p.relative_to(root)) for p in missing)}")
 
     with archive_path.open("wb") as raw_file:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw_file, mtime=0) as gz:
             with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
                 for path in files:
-                    rel = path.relative_to(ROOT).as_posix()
+                    rel = path.relative_to(root).as_posix()
                     data = path.read_bytes()
                     info = tarfile.TarInfo(name=f"{prefix}/{rel}")
                     info.size = len(data)
@@ -412,6 +431,190 @@ def self_test():
             if not any(n.endswith("prompts/00-setup.md") for n in names) or "agent-playbook-prompts-v1.0.0/LICENSE" not in names:
                 errors.append(f"неполный состав архива: {names}")
 
+    # Интеграционные проверки plan/tag/collect/package и экранирования на временном git-репозитории.
+    def run_git(root, *args):
+        proc = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8")
+        if proc.returncode != 0:
+            errors.append(f"git {' '.join(args)}: {proc.stderr.strip() or proc.returncode}")
+        return proc
+
+    def write_file(root, rel, text):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    with tempfile.TemporaryDirectory() as repo_text, tempfile.TemporaryDirectory() as out1, tempfile.TemporaryDirectory() as out2:
+        repo = Path(repo_text)
+        run_git(repo, "init", "-q", "-b", "main")
+        run_git(repo, "config", "user.name", "Test")
+        run_git(repo, "config", "user.email", "test@example.invalid")
+        write_file(repo, "prompts/00-setup.md", "setup\n")
+        write_file(repo, "prompts/01-audit.md", "audit\n")
+        write_file(repo, "README.md", "readme\n")
+        write_file(repo, "LICENSE", "license\n")
+        run_git(repo, "add", "prompts", "README.md", "LICENSE")
+        run_git(repo, "commit", "-q", "-m", "feat(prompts): старт (#1)")
+        run_git(repo, "tag", "v1.0.0")
+        no_changes = plan_release(root=repo)
+        if no_changes != {"version": "v1.0.0", "prev_tag": "v1.0.0", "commit_count": 0, "has_changes": False, "notes": ""}:
+            errors.append(f"plan без изменений неверен: {no_changes}")
+        if latest_tag(root=repo) != "v1.0.0" or not tag_exists("v1.0.0", root=repo) or tag_exists("v9.9.9", root=repo):
+            errors.append("latest_tag/tag_exists на временном репозитории неверны")
+        run_git(repo, "commit", "-q", "--allow-empty", "-m", "fix(page): после тега (#2)")
+        plan = plan_release(root=repo)
+        if plan["version"] != "v1.0.1" or plan["prev_tag"] != "v1.0.0" or plan["commit_count"] != 1 or not plan["has_changes"]:
+            errors.append(f"plan fix неверен: {plan}")
+        if "- **page:** после тега (#2)" not in plan["notes"]:
+            errors.append("plan fix не содержит коммит в заметках")
+        if plan_release(root=repo, explicit="v1.5.0")["version"] != "v1.5.0":
+            errors.append("plan с явной версией новее тега неверен")
+        if not expect_exit(lambda: plan_release(root=repo, explicit="v0.9.0")):
+            errors.append("plan с явной версией ниже тега должен отклоняться")
+        if not expect_exit(lambda: plan_release(root=repo, explicit="v1.0.0")):
+            errors.append("plan с явной версией, равной тегу, должен отклоняться")
+        run_git(repo, "commit", "-q", "--allow-empty", "-m", 'Revert "feat(page): x"')
+        revert_plan = plan_release(root=repo)
+        if revert_plan["version"] != "v1.0.1" or "Откат: feat(page): x" not in revert_plan["notes"]:
+            errors.append(f"plan revert неверен: {revert_plan}")
+        run_git(repo, "checkout", "-q", "-b", "feature")
+        run_git(repo, "commit", "-q", "--allow-empty", "-m", "feat(page): ветка")
+        run_git(repo, "checkout", "-q", "main")
+        run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #6 from test/feature", "-m", "feat(page): фича ветки", "feature")
+        merge_plan = plan_release(root=repo)
+        if merge_plan["version"] != "v1.1.0" or "- **page:** фича ветки (#6)" not in merge_plan["notes"]:
+            errors.append(f"plan merge PR неверен: {merge_plan}")
+        run_git(repo, "commit", "-q", "--allow-empty", "-m", "feat(page): ломает <pre> | [x](http://e) *stars* & (#7)", "-m", "BREAKING CHANGE: новый формат")
+        break_plan = plan_release(root=repo)
+        if break_plan["version"] != "v2.0.0" or "### Критические изменения" not in break_plan["notes"]:
+            errors.append(f"plan breaking неверен: {break_plan}")
+        for needle in ("\\<pre\\>", "\\|", "\\[x\\]", "\\*stars\\*", "\\&", "(#7)"):
+            if needle not in break_plan["notes"]:
+                errors.append(f"plan breaking не содержит {needle!r}")
+        for forbidden in ("<pre>", "[x](http://e)"):
+            if forbidden in break_plan["notes"]:
+                errors.append(f"plan breaking оставил сырой {forbidden!r}")
+        a1, s1, h1 = build_package("v1.2.3", out1, root=repo)
+        _, _, h2 = build_package("v1.2.3", out2, root=repo)
+        if h1 != h2:
+            errors.append(f"упаковка временного репозитория недетерминирована: {h1} != {h2}")
+        if s1.read_text(encoding="utf-8") != f"{h1}  {a1.name}\n":
+            errors.append("формат SHA256SUMS временного репозитория неверен")
+        with tarfile.open(a1, "r:gz") as tar:
+            names = set(tar.getnames())
+            expected_names = {f"agent-playbook-prompts-v1.2.3/{name}" for name in ("prompts/00-setup.md", "prompts/01-audit.md", "README.md", "LICENSE")}
+            if not expected_names.issubset(names):
+                errors.append(f"неполный состав архива временного репозитория: {sorted(names)}")
+
+    # Контракт release.yml/ci.yml, синтаксис shell-блоков и поведение verify_check на подменённом gh.
+    workflow_dir = ROOT / ".github" / "workflows"
+    release_path = workflow_dir / "release.yml"
+    ci_path = workflow_dir / "ci.yml"
+    release_text = release_path.read_text(encoding="utf-8") if release_path.is_file() else ""
+    if not release_text:
+        errors.append("не найден .github/workflows/release.yml")
+    else:
+        for needle in (
+            "workflow_run:\n    workflows: [ci]\n    types: [completed]\n    branches: [main]",
+            "checks: read",
+            "github.event.workflow_run.event == 'push'",
+            "github.event.workflow_run.head_branch == 'main'",
+            "github.event.workflow_run.head_repository.full_name == github.repository",
+            "github.event.workflow_run.conclusion == 'success'",
+            "github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha",
+            'if [ "$EVENT_NAME" = "workflow_run" ]; then',
+            'if [ "$mode" = "publish" ]; then\n            verify_check',
+            "verify_check() {",
+            '"completed success")',
+        ):
+            if needle not in release_text:
+                errors.append(f"release.yml не содержит контракт {needle!r}")
+        if 'if [ "$EVENT_NAME" = "push" ]; then' in release_text:
+            errors.append("release.yml снова публикует по push без проверки")
+
+    def run_blocks(path):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        blocks, i = [], 0
+        while i < len(lines):
+            if re.match(r"^\s+run:\s*\|\s*$", lines[i]):
+                base = len(lines[i]) - len(lines[i].lstrip()) + 2
+                j = i + 1
+                buf = []
+                while j < len(lines) and (not lines[j].strip() or len(lines[j]) - len(lines[j].lstrip()) >= base):
+                    buf.append(lines[j][base:] if len(lines[j]) >= base else "")
+                    j += 1
+                blocks.append("\n".join(buf) + "\n")
+                i = j
+            else:
+                i += 1
+        return blocks
+
+    bash = shutil.which("bash")
+    if bash:
+        with tempfile.TemporaryDirectory() as sh_dir:
+            for path, label in ((release_path, "release.yml"), (ci_path, "ci.yml")):
+                if not path.is_file():
+                    errors.append(f"не найден .github/workflows/{label}")
+                    continue
+                for number, block in enumerate(run_blocks(path), 1):
+                    script = Path(sh_dir) / f"{label}.{number}.sh"
+                    script.write_text(block, encoding="utf-8")
+                    proc = subprocess.run([bash, "-n", str(script)], capture_output=True, text=True, encoding="utf-8")
+                    if proc.returncode != 0:
+                        errors.append(f"{label}: синтаксис shell-блока {number}: {proc.stderr.strip()}")
+
+    if bash and release_text:
+        lines = release_text.splitlines()
+        start = next((i for i, line in enumerate(lines) if line.strip().startswith("verify_check() {")), None)
+        if start is None:
+            errors.append("release.yml: не найдена verify_check()")
+        else:
+            indent = len(lines[start]) - len(lines[start].lstrip())
+            block = []
+            for line in lines[start:]:
+                block.append(line[indent:] if len(line) >= indent else line)
+                if line.strip() == "}" and len(line) - len(line.lstrip()) == indent:
+                    break
+            with tempfile.TemporaryDirectory() as bin_dir, tempfile.TemporaryDirectory() as work_dir:
+                bin_path = Path(bin_dir)
+                fake_gh = bin_path / "gh"
+                fake_gh.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"count={work_dir}/count\n"
+                    "n=0; [ -f \"$count\" ] && n=$(cat \"$count\")\n"
+                    "n=$((n+1)); echo \"$n\" > \"$count\"\n"
+                    "case \"${FAKE_CHECK_STATE:-completed success}\" in\n"
+                    "  delayed) if [ \"$n\" -lt 2 ]; then echo \"in_progress none\"; else echo \"completed success\"; fi ;;\n"
+                    "  *) echo \"${FAKE_CHECK_STATE}\" ;;\n"
+                    "esac\n",
+                    encoding="utf-8",
+                )
+                fake_gh.chmod(0o755)
+                fake_sleep = bin_path / "sleep"
+                fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                fake_sleep.chmod(0o755)
+                harness = Path(work_dir) / "run.sh"
+                harness.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "set -euo pipefail\n"
+                    "export GITHUB_REPOSITORY=snaplyze/agent-playbook\n"
+                    "target_sha=abc123\n"
+                    + "\n".join(block) + "\n"
+                    "verify_check\n",
+                    encoding="utf-8",
+                )
+                env = dict(os.environ, PATH=f"{bin_path}:{os.environ.get('PATH', '')}")
+                for name, state, expected_rc in (("success", "completed success", 0), ("failure", "completed failure", 1), ("delayed", "delayed", 0)):
+                    (Path(work_dir) / "count").unlink(missing_ok=True)
+                    proc = subprocess.run([bash, str(harness)], env=dict(env, FAKE_CHECK_STATE=state), capture_output=True, text=True, encoding="utf-8", timeout=5)
+                    if proc.returncode != expected_rc:
+                        errors.append(f"verify_check {name}: rc={proc.returncode}, ожидался {expected_rc}: {proc.stderr.strip()}")
+                (Path(work_dir) / "count").unlink(missing_ok=True)
+                try:
+                    subprocess.run([bash, str(harness)], env=dict(env, FAKE_CHECK_STATE="in_progress none"), capture_output=True, text=True, encoding="utf-8", timeout=0.3)
+                    errors.append("verify_check не ждёт незавершённый check")
+                except subprocess.TimeoutExpired:
+                    pass
+
     return errors
 
 
@@ -451,26 +654,17 @@ def main():
         return
 
     if args.cmd == "plan":
-        prev = latest_tag(args.ref)
-        commits = collect_commits(prev, args.ref)
-        explicit = args.version.strip() or None
-        version = next_version(prev, commits, explicit=explicit)
-        has_changes = bool(commits)
-        if has_changes and tag_exists(version):
-            fail(f"тег {version} уже существует; укажите более новую версию или оставьте --version пустым")
-        notes = render_notes(version, prev, commits, highlights=args.highlights, milestone=args.milestone) if has_changes else ""
-        result = {
-            "version": version,
-            "prev_tag": prev or "",
-            "commit_count": len(commits),
-            "has_changes": has_changes,
-            "notes": notes,
-        }
+        result = plan_release(
+            ref=args.ref,
+            explicit=args.version.strip() or None,
+            highlights=args.highlights,
+            milestone=args.milestone,
+        )
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         else:
-            print(f"version={version} prev={prev or '-'} commits={len(commits)}\n")
-            print(notes)
+            print(f"version={result['version']} prev={result['prev_tag'] or '-'} commits={result['commit_count']}\n")
+            print(result["notes"])
         return
 
     if args.cmd == "package":
