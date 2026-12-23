@@ -525,9 +525,18 @@ def self_test():
             'if [ "$mode" = "publish" ]; then\n            verify_check',
             "verify_check() {",
             '"completed success")',
+            'gh release download "$version" --repo "$GITHUB_REPOSITORY"',
+            '(cd "$work/verify" && sha256sum -c SHA256SUMS)',
+            'gh release verify "$version" --repo "$GITHUB_REPOSITORY"',
+            '[ "$verified" = "true" ]',
         ):
             if needle not in release_text:
                 errors.append(f"release.yml не содержит контракт {needle!r}")
+        publish_at = release_text.find("-F draft=false")
+        download_at = release_text.find('gh release download "$version"')
+        verify_at = release_text.find('gh release verify "$version"')
+        if not (0 <= publish_at < download_at < verify_at):
+            errors.append("release.yml: проверка целостности должна идти после draft=false")
         if 'if [ "$EVENT_NAME" = "push" ]; then' in release_text:
             errors.append("release.yml снова публикует по push без проверки")
 
