@@ -17,6 +17,7 @@ if sys.version_info < (3, 11):
     sys.exit(f"release: нужен Python 3.11 или новее, запущен {sys.version.split()[0]}")
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import io
@@ -164,8 +165,11 @@ def collect_commits(prev_tag, ref="HEAD"):
 
 def next_version(prev_tag, commits, explicit=None):
     if explicit:
-        if not parse_semver(explicit):
+        parsed = parse_semver(explicit)
+        if not parsed:
             fail(f"некорректная версия {explicit!r}: ожидается формат vMAJOR.MINOR.PATCH (например v1.0.0)")
+        if prev_tag and parsed <= parse_semver(prev_tag):
+            fail(f"версия {explicit} должна быть больше последнего тега {prev_tag}")
         return explicit
     if not prev_tag:
         return "v1.0.0"
@@ -203,10 +207,25 @@ def categorize(commit):
     return "infra"
 
 
+MARKDOWN_ESCAPE = str.maketrans({
+    "\\": "\\\\", "`": "\\`", "*": "\\*", "_": "\\_", "~": "\\~",
+    "[": "\\[", "]": "\\]", "|": "\\|", "<": "\\<", ">": "\\>", "&": "\\&",
+})
+
+
+def escape_markdown(text):
+    """Экранирует Markdown/HTML в динамическом тексте заметок релиза."""
+    return text.translate(MARKDOWN_ESCAPE)
+
+
 def format_entry(commit):
-    prefix = f"**{', '.join(commit['scopes'])}:** " if commit["scopes"] else ""
-    ref = f" (#{commit['pr']})" if commit["pr"] else f" (`{commit['sha']}`)"
-    return f"- {prefix}{commit['desc']}{ref}"
+    scopes = ", ".join(escape_markdown(scope) for scope in commit["scopes"])
+    prefix = f"**{scopes}:** " if scopes else ""
+    if isinstance(commit["pr"], int):
+        ref = f" (#{commit['pr']})"
+    else:
+        ref = f" (`{escape_markdown(str(commit['sha']))}`)"
+    return f"- {prefix}{escape_markdown(commit['desc'])}{ref}"
 
 
 def render_notes(version, prev_tag, commits, highlights="", milestone=""):
@@ -215,7 +234,7 @@ def render_notes(version, prev_tag, commits, highlights="", milestone=""):
     if highlights.strip():
         sections.append("### Главное\n\n" + highlights.strip())
     elif milestone.strip():
-        sections.append(f"### Главное\n\nРелиз по итогам этапа **{milestone.strip()}**.")
+        sections.append(f"### Главное\n\nРелиз по итогам этапа **{escape_markdown(milestone.strip())}**.")
 
     buckets = {"breaking": [], "prompts": [], "page": [], "features": [], "fixes": [], "infra": []}
     for commit in commits:
@@ -341,6 +360,23 @@ def self_test():
         errors.append("BREAKING CHANGE в теле коммита должен поднимать major до v2.0.0")
     if next_version("v1.0.0", []) != "v1.0.0":
         errors.append("пустой список коммитов не должен менять версию")
+    if next_version("v1.0.0", [c_fix], explicit="v1.0.1") != "v1.0.1":
+        errors.append("явная версия новее последнего тега должна приниматься")
+    if next_version(None, [c_fix], explicit="v1.0.0") != "v1.0.0":
+        errors.append("явная первая версия должна приниматься")
+
+    def expect_exit(action):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                action()
+        except SystemExit:
+            return True
+        return False
+
+    if not expect_exit(lambda: next_version("v1.0.0", [c_fix], explicit="v0.9.0")):
+        errors.append("явная версия ниже последнего тега должна отклоняться")
+    if not expect_exit(lambda: next_version("v1.0.0", [c_fix], explicit="v1.0.0")):
+        errors.append("явная версия, равная последнему тегу, должна отклоняться")
     if c_merge["pr"] != 13 or c_merge["type"] != "ci" or categorize(c_merge) != "infra":
         errors.append(f"неверный разбор merge PR: {c_merge}")
     if categorize(c_feat) != "prompts" or categorize(c_fix) != "fixes" or categorize(c_break) != "breaking":
@@ -350,6 +386,14 @@ def self_test():
     for needle in ("### Промпты и правила", "### Исправления и улучшения", "<details>", "compare/v1.0.0...v1.1.0", "SHA256SUMS"):
         if needle not in notes:
             errors.append(f"в заметках релиза нет {needle!r}")
+    markdown_commit = parse_commit("6666666", "feat(page_test): literal <pre> | [x](http://e) *stars* & `code` (#15)", "", ["scripts/page/app.js"])
+    markdown_notes = render_notes("v1.1.0", "v1.0.0", [markdown_commit], highlights="- **Жирный** [ссылка](http://e)")
+    for needle in ("\\<pre\\>", "\\|", "\\[x\\]", "\\*stars\\*", "\\&", "\\`code\\`", "**page\\_test:**", "**Жирный**", "[ссылка](http://e)"):
+        if needle not in markdown_notes:
+            errors.append(f"в экранированных заметках релиза нет {needle!r}")
+    for forbidden in ("<pre>", "[x](http://e)"):
+        if forbidden in markdown_notes:
+            errors.append(f"в заметках релиза остался сырой фрагмент {forbidden!r}")
     initial_notes = render_notes("v1.0.0", None, [c_feat, c_fix], highlights="- Первый стабильный релиз.")
     for needle in ("### Главное", "История изменений до v1.0.0 (2)", "commits/v1.0.0"):
         if needle not in initial_notes:
