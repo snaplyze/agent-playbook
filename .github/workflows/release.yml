@@ -204,6 +204,20 @@ jobs:
               -f make_latest=true \
               --jq '.html_url')"
             status_label="Опубликован релиз"
+
+            # 8. Проверяем целостность опубликованных артефактов и аттестацию Immutable Release.
+            mkdir -p "$work/verify"
+            gh release download "$version" --repo "$GITHUB_REPOSITORY" --dir "$work/verify"
+            (cd "$work/verify" && sha256sum -c SHA256SUMS)
+            verified="false"
+            for attempt in 1 2 3; do
+              if gh release verify "$version" --repo "$GITHUB_REPOSITORY"; then
+                verified="true"
+                break
+              fi
+              [ "$attempt" -eq 3 ] || sleep 5
+            done
+            [ "$verified" = "true" ]
           else
             url="$(gh api "repos/$GITHUB_REPOSITORY/releases/$draft_id" --jq '.html_url')"
             status_label="Обновлён черновик релиза"
@@ -218,4 +232,7 @@ jobs:
             echo "- Коммит: \`${target_sha}\`"
             echo "- Артефакты: \`${archive_name}\`, \`SHA256SUMS\`"
             echo "- Ссылка: ${url}"
+            if [ "$mode" = "publish" ]; then
+              echo "- Проверка целостности: \`sha256sum -c SHA256SUMS\` и \`gh release verify\` — PASS"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
