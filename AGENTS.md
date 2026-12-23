@@ -20,7 +20,7 @@
 - `src/scenarios/*.md` — специфика промптов; метки `{{ПАРАМЕТРЫ}}` и `{{ПРАВИЛА}}` заменяет сборка.
 - `src/scenarios.toml` — названия и описания промптов, параметры; у `option` первый вариант — по умолчанию, у `choices` умолчание задаёт поле `default` (`"all"` или `"none"`).
 - `prompts/*.md` — результат сборки со значениями по умолчанию; руками не правь.
-- `scripts/build.py` — сборка и проверки (включая самотест `scripts/release.py`); `scripts/release.py` — проверка заголовков PR, расчёт SemVer, генерация заметок релиза и упаковка артефактов; `scripts/page/` — разметка, стили и скрипты страницы, сборка вставляет их в один `index.html`; `scripts/parity.mjs` — сверка страницы со сборкой; `scripts/smoke.mjs` — smoke-тест страницы в headless Chrome; `scripts/test-util.mjs` — общие помощники `parity.mjs` и `smoke.mjs`; `.github/workflows/release.yml` и `.github/release.yml` — конвейер и категории релизов.
+- `scripts/build.py` — сборка и проверки (включая самотест `scripts/release.py`); `scripts/release.py` — проверка заголовков PR, расчёт SemVer, генерация заметок релиза и упаковка артефактов; `scripts/page/` — разметка, стили и скрипты страницы, сборка вставляет их в один `index.html`; `scripts/parity.mjs` — сверка страницы со сборкой; `scripts/smoke.mjs` — smoke-тест страницы в headless Chrome; `scripts/test-util.mjs` — общие помощники `parity.mjs` и `smoke.mjs`; `.github/workflows/release.yml` — конвейер релизов.
 
 ## Правила правки
 - Промпты описывают возможности по сути («если среда умеет запускать подагентов») и не называют клиентов, расширений и версий.
