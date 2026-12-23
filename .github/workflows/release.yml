@@ -3,6 +3,10 @@ name: release
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
   milestone:
     types: [closed]
   workflow_dispatch:
@@ -29,6 +33,7 @@ on:
 permissions:
   contents: write
   pull-requests: read
+  checks: read
 
 # Релизы выполняются строго последовательно: новый запуск не прерывает загрузку артефактов в черновик.
 concurrency:
@@ -38,9 +43,16 @@ concurrency:
 jobs:
   release:
     # Релиз собирается только с доверенной ветки main; ручной запуск и закрытие вехи — только владельцем.
+    # Push обновляет черновик; публикацию по метке release запускает успешный workflow_run ci,
+    # а milestone/workflow_dispatch дополнительно ждут успешный check-run целевого коммита.
     # Операция GitHub Releases API не требует возможностей self-hosted раннера (как и deploy GitHub Pages).
     if: >-
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success') ||
       (github.event_name == 'milestone' && github.actor == github.repository_owner) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner)
     runs-on: ubuntu-24.04
@@ -48,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -67,19 +80,59 @@ jobs:
 
           work="$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")"
           trap 'rm -rf "$work"' EXIT
+          target_sha="$(git rev-parse HEAD)"
 
-          # 1. Определяем режим: publish (метка release на PR / закрытие вехи / ручной publish) или draft.
+          # 1. Режим: push обновляет черновик; workflow_run публикует по метке release после успешного ci;
+          # milestone и workflow_dispatch публикуют только после успешного check-run целевого коммита.
           mode="draft"
-          if [ "$EVENT_NAME" = "push" ]; then
-            has_release_label="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+          skip="false"
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            has_release_label="$(gh api "repos/$GITHUB_REPOSITORY/commits/$target_sha/pulls" \
               --jq '[.[].labels[].name] | any(. == "release")')"
             if [ "$has_release_label" = "true" ]; then
               mode="publish"
+            else
+              skip="true"
             fi
           elif [ "$EVENT_NAME" = "milestone" ]; then
             mode="publish"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             mode="${INPUT_ACTION:-publish}"
+          fi
+
+          if [ "$skip" = "true" ]; then
+            {
+              echo "### Релиз не требуется"
+              echo ""
+              echo "Для коммита \`$target_sha\` нет PR с меткой \`release\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          verify_check() {
+            local deadline=$((SECONDS + 300)) state
+            while :; do
+              state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$target_sha/check-runs?per_page=100" \
+                --jq '([.check_runs[] | select(.name == "check")] | sort_by(.id) | last) | if . == null then "missing none" else "\(.status) \(.conclusion // "none")" end')"
+              case "$state" in
+                "completed success")
+                  return 0
+                  ;;
+                "completed "*)
+                  echo "check для $target_sha завершился неуспешно: $state" >&2
+                  return 1
+                  ;;
+              esac
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "check для $target_sha не завершился успешно за 300 с: $state" >&2
+                return 1
+              fi
+              sleep 10
+            done
+          }
+
+          if [ "$mode" = "publish" ]; then
+            verify_check
           fi
 
           # 2. Рассчитываем версию и формируем заметки релиза из истории коммитов.
@@ -108,7 +161,6 @@ jobs:
           archive_name="agent-playbook-prompts-${version}.tar.gz"
 
           # 4. Формируем JSON черновика, привязанного к точному проверенному коммиту HEAD.
-          target_sha="$(git rev-parse HEAD)"
           python3 - "$work/plan.json" "$target_sha" "$work/draft.json" <<'PY'
           import json, sys
           plan = json.load(open(sys.argv[1], encoding="utf-8"))
