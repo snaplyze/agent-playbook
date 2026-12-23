@@ -1,5 +1,5 @@
 name: Сообщить об ошибке
-description: Ошибка в тексте промпта, на странице параметров или в сборке / CI
+description: Ошибка в тексте промпта, на странице параметров, в сборке / CI или релизах
 labels: ["bug"]
 body:
   - type: dropdown
@@ -9,7 +9,7 @@ body:
       options:
         - Текст промпта (src/ или prompts/)
         - Страница параметров (GitHub Pages)
-        - Сборка, проверки и CI (build.py, parity.mjs, smoke.mjs, ci.yml)
+        - Сборка, проверки, CI и релизы (build.py, release.py, parity.mjs, smoke.mjs, ci.yml, release.yml)
         - Документация (README, план)
     validations:
       required: true
