@@ -598,13 +598,11 @@ def self_test():
                     encoding="utf-8",
                 )
                 fake_gh.chmod(0o755)
-                fake_sleep = bin_path / "sleep"
-                fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-                fake_sleep.chmod(0o755)
                 harness = Path(work_dir) / "run.sh"
                 harness.write_text(
                     "#!/usr/bin/env bash\n"
                     "set -euo pipefail\n"
+                    "sleep() { SECONDS=$((SECONDS + 301)); }\n"
                     "export GITHUB_REPOSITORY=snaplyze/agent-playbook\n"
                     "target_sha=abc123\n"
                     + "\n".join(block) + "\n"
@@ -612,17 +610,16 @@ def self_test():
                     encoding="utf-8",
                 )
                 env = dict(os.environ, PATH=f"{bin_path}:{os.environ.get('PATH', '')}")
-                for name, state, expected_rc in (("success", "completed success", 0), ("failure", "completed failure", 1), ("delayed", "delayed", 0)):
+                for name, state, expected_rc in (
+                    ("success", "completed success", 0),
+                    ("failure", "completed failure", 1),
+                    ("delayed", "delayed", 0),
+                    ("in_progress", "in_progress none", 1),
+                ):
                     (Path(work_dir) / "count").unlink(missing_ok=True)
                     proc = subprocess.run([bash, str(harness)], env=dict(env, FAKE_CHECK_STATE=state), capture_output=True, text=True, encoding="utf-8", timeout=5)
                     if proc.returncode != expected_rc:
                         errors.append(f"verify_check {name}: rc={proc.returncode}, ожидался {expected_rc}: {proc.stderr.strip()}")
-                (Path(work_dir) / "count").unlink(missing_ok=True)
-                try:
-                    subprocess.run([bash, str(harness)], env=dict(env, FAKE_CHECK_STATE="in_progress none"), capture_output=True, text=True, encoding="utf-8", timeout=0.3)
-                    errors.append("verify_check не ждёт незавершённый check")
-                except subprocess.TimeoutExpired:
-                    pass
 
     return errors
 
