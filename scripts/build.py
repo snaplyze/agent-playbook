@@ -709,6 +709,25 @@ def check_numbers(scenarios, rules, errors):
             verify(lambda m, path=path, s=s: f"scenarios.toml, {s['file']}, {path}", strip_code(text), [s["file"]])
 
 
+# Регрессионный контроль: модель «трекер-как-источник» запрещает возвращать предписания создавать локальный план.
+TRACKER_ONLY_FORBIDDEN = [re.compile(pattern, re.I) for pattern in (
+    r"создай\s+`?docs/plan\.md`?",
+    r"план\s*[—:-]\s*реестр",
+    r"запись\s+плана",
+    r"сначала\s+в\s+план",
+    r"только\s+план\s*[—:-]\s*меняются",
+)]
+
+
+def check_tracker_only(files, errors):
+    """В src/rules.md и сценариях 00–05 не должно возвращаться предписание вести локальный файл плана."""
+    for name, text in sorted(files.items()):
+        if name == "src/rules.md" or (name.startswith("src/scenarios/") and not name.startswith("src/scenarios/06-")):
+            for pattern in TRACKER_ONLY_FORBIDDEN:
+                for match in pattern.finditer(text):
+                    errors.append(f"{name}:{line_of(text, match.start())}: регрессия на локальный план «{match.group(0)}»")
+
+
 def check_code(errors):
     """Самопроверка валидаторов: strip_code, check_links, check_numbers, variant_states (>FULL_LIMIT) и CSP."""
     if "missing.md" in strip_code("    [битая](missing.md)"):
@@ -797,6 +816,14 @@ def check_code(errors):
     check_page_anchors('<a href="#ok">1</a><a href="#broken">2</a><use href="#missing-icon"/><main id="ok"></main>', page_anchor_errors)
     if len(page_anchor_errors) != 2 or not any("#broken" in e for e in page_anchor_errors) or not any("#missing-icon" in e for e in page_anchor_errors):
         errors.append(f"CODE: check_page_anchors не поймал битые якоря: {page_anchor_errors}")
+    # Регрессионный контроль трекер-как-источник: ловит возврат к локальному плану в rules/00–05, пропускает 06.
+    tracker_errors = []
+    check_tracker_only({
+        "src/rules.md": "создай `docs/plan.md`\nплан — реестр\n",
+        "src/scenarios/06-migrate-tracker.md": "создай `docs/plan.md` как пример\n",
+    }, tracker_errors)
+    if len(tracker_errors) != 2 or any("06-migrate-tracker" in e for e in tracker_errors):
+        errors.append(f"CODE: check_tracker_only дал неверный результат: {tracker_errors}")
 
 
 def describe(states):
@@ -859,6 +886,7 @@ def check(scenarios, rules, built, variants, files, readme, current_readme, page
     check_release(errors)
     check_links(files, errors)
     check_numbers(scenarios, rules, errors)
+    check_tracker_only(files, errors)
     if page is not None:
         check_page_anchors(page, errors)
     return errors
