@@ -7,7 +7,7 @@
 //
 // Пирамида проверок: parity.mjs проверяет 100% комбинаций cases.json (188/188), а smoke.mjs гоняет в реальном Chrome
 // покрывающую выборку всех виджетов, вариантов, форм чипов, пробельной нормализации, пустых/пробельных вводов,
-// копирования, скачивания (все 6 сценариев по умолчанию и с изменениями + предел длины), сброса, тем, клавиатурного
+// копирования, скачивания (все сценарии по умолчанию и с изменениями + предел длины), сброса, тем, клавиатурного
 // комбобокса, истории/хэшей, адаптивности (375/320/568×320), запасного пути копирования, CSP и отсутствия сети.
 //
 // Windows: системный буфер там хранит переводы строк как CRLF, поэтому текст из буфера приводится к LF (текст <pre> и
@@ -699,7 +699,7 @@ for (const scenario of scenarios) {
         (!marked.length || shown.includes(marked.join("\n"))), label, `подсвечены не строки параметров: ${show(marked).slice(0, 200)}`);
     }
 
-    // Копирование и скачивание при изменённых значениях (ДО сброса): ровно показанный текст для всех 6 сценариев.
+    // Копирование и скачивание при изменённых значениях (ДО сброса): ровно показанный текст для всех сценариев.
     driven += 1;
     await applyStates(scenario, contrast.states);
     const { text: shownContrast, marked: markedContrast } = await readPrompt(scenario);
@@ -907,6 +907,8 @@ try {
   ok(afterSkip.execVisible && afterSkip.activeId === "main", "UI-1 skip #main", `skip-ссылка сломала сценарий или фокус: ${show(afterSkip)}`);
   await click('.route a[href="#audit"]');
   await waitFor(() => ev(`!document.getElementById("audit").hidden && location.hash === "#audit"`), "переход по .route #audit не сработал");
+  const routeIds = await ev(`[...document.querySelectorAll('.route a[href^="#"]')].map((a) => a.getAttribute("href").slice(1))`);
+  ok(scenarios.every((s) => routeIds.includes(s.id)), "UI .route", `не все сценарии представлены в .route: ${show(routeIds)}`);
   await ev(`history.back()`);
   await waitFor(() => ev(`!document.getElementById("execute").hidden && location.hash === "#execute"`), "history.back() не вернул #execute");
   await takeViolations();

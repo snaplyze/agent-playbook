@@ -10,7 +10,7 @@ body:
         - Текст промпта (src/ или prompts/)
         - Страница параметров (GitHub Pages)
         - Сборка, проверки, CI и релизы (build.py, release.py, parity.mjs, smoke.mjs, ci.yml, release.yml)
-        - Документация (README, план)
+        - Документация (README, AGENTS.md, структура)
     validations:
       required: true
   - type: textarea

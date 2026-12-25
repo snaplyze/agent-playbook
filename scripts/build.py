@@ -1142,6 +1142,25 @@ def check_page_anchors(page, errors):
         errors.append(f"page.html: битый внутренний якорь #{target} (нет элемента с id=\"{target}\")")
 
 
+ROUTE_PRIMARY = ("audit", "execute")
+ROUTE_SHORT = {
+    "setup": "подготовка",
+    "plan": "трекер",
+    "publish": "публикация",
+    "ci-speedup": "CI и тесты",
+    "migrate-tracker": "перенос",
+}
+
+
+def route_rest_html(scenarios):
+    """Ссылки на вспомогательные сценарии в блоке .route: собираются из scenarios.toml, чтобы новые не терялись."""
+    items = [
+        f'<a href="#{html.escape(s["id"])}"><code>{html.escape(s["num"])}</code> {html.escape(ROUTE_SHORT.get(s["id"], s["name"]))}</a>'
+        for s in scenarios if s["id"] not in ROUTE_PRIMARY
+    ]
+    return " · ".join(items)
+
+
 def render_site(scenarios, built):
     """Текст страницы из scripts/page/ и сценариев; ошибка шаблона (неизвестная метка и т. п.) — fail."""
     data = [page_scenario(s) for s in scenarios]
@@ -1164,6 +1183,7 @@ def render_site(scenarios, built):
         "LOGIC": fill(source["logic.js"], {"WHITESPACE": WHITESPACE}, "logic.js"),
         "APP": fill(source["app.js"], {}, "app.js"),
         "RAIL": rail,
+        "ROUTE_REST": route_rest_html(scenarios),
         "RANGE": html.escape(num_range),
         "SPRITE": ICON_SPRITE,
         "SECTIONS": "".join(scenario_section(s, t) for s, t in zip(scenarios, built)),
