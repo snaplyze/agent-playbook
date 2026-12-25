@@ -1,0 +1,47 @@
+name: Задача
+description: Самодостаточная задача разработки, документации или рефакторинга (для людей и AI-агентов)
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Контекст и источник
+      description: Ссылка на веху/аудит, коммит, файл или причину постановки задачи (без секретов и личных путей).
+    validations:
+      required: true
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Приоритет
+      options:
+        - P0 — критичный блокер / безопасность
+        - P1 — высокий
+        - P2 — средний
+        - P3 — низкий / улучшение
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Объём и границы («что делать» и «что не трогать»)
+      description: Ожидаемый результат, затронутые пути/контракт и явные ограничения объёма.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Доказательства / входные данные
+      description: Пути, символы, команда воспроизведения, базовый замер или подтверждение отсутствия потребителей.
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Зависимости и связи
+      description: Номера блокирующих/связанных задач (#N), если они не указаны через нативный блок Dependencies.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Критерии приёмки
+      description: Проверяемые условия (команды, тесты, CI, визуальные проверки).
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true

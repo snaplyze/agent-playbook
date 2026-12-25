@@ -7,7 +7,7 @@
 <title>agent-playbook — промпты для AI-агентов</title>
 <meta name="description" content="Самодостаточные промпты для AI-агентов, которые работают с кодом: выберите сценарий и параметры, скопируйте готовый текст.">
 <meta property="og:title" content="agent-playbook">
-<meta property="og:description" content="Самодостаточные промпты для AI-агентов, которые работают с кодом: подготовка, аудит, план, выполнение, публикация и ускорение CI и тестов.">
+<meta property="og:description" content="Самодостаточные промпты для AI-агентов, которые работают с кодом: подготовка, аудит, порядок в трекере, выполнение, публикация, ускорение CI и тестов, перенос в трекер.">
 <meta property="og:type" content="website">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="@PAPER_LIGHT@">
@@ -49,7 +49,7 @@
       <div class="route">
         <p class="route-title">Типовой маршрут</p>
         <p class="route-flow"><a href="#audit">01 Аудит</a><span class="route-sep" aria-hidden="true">→</span><a href="#execute">03 Выполнение</a></p>
-        <p class="order"><a href="#setup"><code>00</code> подготовка</a> · <a href="#plan"><code>02</code> план</a> · <a href="#publish"><code>04</code> публикация</a> · <a href="#ci-speedup"><code>05</code> CI и тесты</a></p>
+        <p class="order">@ROUTE_REST@</p>
       </div>
     </nav>
     <main id="main" tabindex="-1">@SECTIONS@</main>

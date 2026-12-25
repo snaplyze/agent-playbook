@@ -47,7 +47,7 @@ PR_SUFFIX = re.compile(r"\s*\(#(\d+)\)\s*$")
 SEMVER = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 BREAKING_FOOTER = re.compile(r"^BREAKING[ -]CHANGE:\s*\S", re.M)
 
-PROMPT_SCOPES = {"prompts", "prompt", "rules", "audit", "plan", "execute", "publish", "setup", "ci-speedup"}
+PROMPT_SCOPES = {"prompts", "prompt", "rules", "audit", "plan", "execute", "publish", "setup", "ci-speedup", "migrate-tracker", "migrate"}
 PAGE_SCOPES = {"page", "ui", "ux", "a11y", "assets"}
 INFRA_TYPES = {"docs", "test", "ci", "build", "chore"}
 
@@ -398,6 +398,9 @@ def self_test():
         errors.append("явная версия, равная последнему тегу, должна отклоняться")
     if c_merge["pr"] != 13 or c_merge["type"] != "ci" or categorize(c_merge) != "infra":
         errors.append(f"неверный разбор merge PR: {c_merge}")
+    c_migrate = parse_commit("7777777", "feat(migrate-tracker): добавить сценарий 06 (#16)", "", ["src/scenarios/06-migrate-tracker.md"])
+    if categorize(c_migrate) != "prompts":
+        errors.append(f"неверная категоризация migrate-tracker: {categorize(c_migrate)}")
     if categorize(c_feat) != "prompts" or categorize(c_fix) != "fixes" or categorize(c_break) != "breaking":
         errors.append("неверная категоризация коммитов")
 
