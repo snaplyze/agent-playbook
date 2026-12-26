@@ -15,11 +15,18 @@
 | `scripts/parity.mjs` | Сверка `scripts/page/logic.js` со сборкой `build.py` и строгая проверка политики CSP и хешей. |
 | `scripts/smoke.mjs` | E2E smoke-тест страницы в headless Chrome (выбор параметров, URL-хэш, копирование/запасной путь, скачивание, предел длины, адаптивность, отсутствие сети и нарушений CSP). |
 | `scripts/test-util.mjs` | Общие помощники `parity.mjs` и `smoke.mjs` (разбор и проверка целостности манифеста `cases.json`). |
-| `scripts/release.py` | Проверка заголовков PR (Conventional Commits), расчёт SemVer, экранирование заметок релиза и детерминированная упаковка `prompts-*.tar.gz` + `SHA256SUMS`. |
+| `scripts/release.py` | Проверка заголовков PR (Conventional Commits), расчёт SemVer, экранирование заметок релиза и детерминированная упаковка `agent-playbook-prompts-vX.Y.Z.tar.gz` + `SHA256SUMS`. |
 | `docs/assets/` | Светлый и тёмный SVG-баннеры (`banner-light.svg`, `banner-dark.svg`, синхронные 7 карточек `00–06`). |
-| `.github/workflows/ci.yml` | Обязательная проверка `check` (self-hosted для владельца, hosted `ubuntu-24.04` для форков/ботов/`hosted=true`), разделённые `upload-pages` и `deploy`. |
+| `README.md` | Пользовательская документация; таблицы промптов и параметров между маркерами генерирует `scripts/build.py`. |
+| `AGENTS.md` | Компактные сведения о проекте, трекере, CI и правилах сопровождения для агентов. |
+| `CONTRIBUTING.md` | Правила для контрибьюторов: где править, тексты, проверки, заголовки PR и релизы. |
+| `LICENSE` | Лицензия Apache-2.0 (защищённый юридический файл). |
+| `.github/workflows/ci.yml` | Обязательная проверка `check` (self-hosted с меткой `ci-linux` для владельца, hosted `ubuntu-24.04` для форков/ботов/`hosted=true`), разделённые `upload-pages` и `deploy`. |
 | `.github/workflows/release.yml` | Живой Draft Release на `push main`; публикация по метке `release` (после `ci`), закрытию вехи или `workflow_dispatch` только после успешного `check`; постпроверка `sha256sum -c` и `gh release verify`. |
 | `.github/ISSUE_TEMPLATE/` | YAML-формы GitHub Issues (`task.yml`, `bug_report.yml`, `prompt_improvement.yml`, `config.yml`). |
+| `.github/PULL_REQUEST_TEMPLATE.md` | Шаблон PR: проверки, отметка `release`, контекст и риски. |
+| `.github/dependabot.yml` | Еженедельные обновления GitHub Actions группами с Conventional-префиксом `ci`. |
+| `.gitignore` | Игнорируемые локальные файлы: `.env`, `.env.*`, `_site/`, `__pycache__/`, `*.py[cod]`. |
 
 ## Поток сборки и ключевые инварианты
 
@@ -53,4 +60,4 @@ src/rules.md + src/scenarios/*.md + src/scenarios.toml + scripts/page/*
 - Smoke-тест проверяет страницу в headless Chrome/Chromium; старые браузеры и не-хромовые движки не входят в автоматический прогон.
 - `deploy` GitHub Pages разделён на `upload-pages` и `deploy` с паузой 10 с и одним повтором `deploy-pages` для защиты от гонки видимости артефакта; внешние сбои сервиса Pages возможны.
 - Одобрение запусков из форков в настройках Actions рекомендуется периодически переподтверждать через API при смене настроек CI или раннера.
-- История прошлых этапов и аудитов (`#1`–`#7`, задачи `#6`–`#130`) сохранена в закрытых вехах/задачах GitHub, релизах `v1.0.0`, `v1.1.0` и в истории Git (прежний `docs/plan.md` доступен через `git show 16b9a96:docs/plan.md`).
+- История прошлых этапов, аудитов и миграции на трекер сохранена в закрытых вехах/задачах GitHub, релизах `v1.0.0`, `v1.1.0`, `v2.0.0` и в истории Git (прежний `docs/plan.md` доступен через `git show 16b9a96:docs/plan.md`).
